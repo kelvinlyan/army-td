@@ -1,0 +1,10 @@
+{
+  "name": "army-td",
+  "uuid": "04e3598a-0513-4814-aa5a-33666df06523",
+  "creator": { "version": "3.8.8" },
+  "scripts": { "typecheck": "tsc --noEmit" },
+  "devDependencies": {
+    "@cocos/creator-types": "3.8.8",
+    "typescript": "5.5.4"
+  }
+}
