@@ -1,10 +1,20 @@
-import { Color, Graphics } from 'cc';
-import type { BattleArt } from './BattleArt';
-import { Defense, flameHalfAngle, Soldier, station, stationPoint, Upgrade } from './Defense';
+import {
+    BlockInputEvents, Color, EventTouch, Label, Layers, Mask, Node, Rect, ScrollView, Size, Sprite,
+    SpriteFrame, Texture2D, UITransform, Vec2, resources,
+} from 'cc';
+import type { UnitKey } from './SpriteSheet';
+import { abilityFrames, commandFrames, invasionFrames, launchFrames, textures, unitFrames } from './SpriteSheet';
+
+export const INK = '#f6f8ff';
+export const MUTED = '#b2c6dd';
+export const MINT = '#74efc2';
+export const AMBER = '#ffdb70';
+export const BLUE = '#84e7ff';
+export const RED = '#ff9380';
+export const DARK = '#211b24';
 
 const colors = new Map<string, Color>();
-
-export function color(hex: string): Color {
+export function color(hex: string) {
     let value = colors.get(hex);
     if (!value) {
         value = new Color().fromHEX(hex);
@@ -13,426 +23,327 @@ export function color(hex: string): Color {
     return value;
 }
 
-export function box(g: Graphics, x: number, y: number, w: number, h: number, fill: string, radius = 0) {
-    if (radius) g.roundRect(x, -y - h, w, h, radius);
-    else g.rect(x, -y - h, w, h);
-    g.fillColor = color(fill);
-    g.fill();
+const banners = ['armory', 'sortie', 'cargo', 'missions'] as const;
+type Gauge = 'health' | 'wave' | 'progress';
+export type ArtKey = keyof typeof commandFrames | keyof typeof abilityFrames | keyof typeof invasionFrames | UnitKey | typeof banners[number]
+    | 'frontier' | 'hangar' | 'basin' | 'shade' | 'danger' | `${Gauge}Fill`;
+const borders = {
+    // Left & right, top & bottom, and the display scale of the protected corners.
+    frame: [54, 42, 0.48], card: [17, 16, 0.55], slot: [14, 13, 0.5],
+    titleBar: [39, 28, 0.55], deploy: [99, 47, 0.48],
+    steel: [26, 20, 0.52], amber: [26, 20, 0.52], jade: [26, 20, 0.52],
+    blue: [26, 20, 0.52], red: [21, 16, 0.6],
+    track: [17, 12, 0.31], progress: [17, 12, 0.31],
+    silverReward: [51, 51, 0.52], goldReward: [51, 51, 0.52],
+    disabled: [17, 17, 0.55],
+} as const;
+export type Plate = keyof typeof borders;
+
+export const statValue = (value: number) => Number(value.toFixed(2)).toString();
+
+export function amount(value: number) {
+    if (value < 1_000_000) return String(Math.floor(value));
+    if (value < 100_000_000) return Math.floor(value / 1000) / 10 + '万';
+    if (value >= 1e12) return value.toExponential(2).replace('e+', 'e');
+    return Math.floor(value / 10_000_000) / 10 + '亿';
 }
 
-export function outline(g: Graphics, x: number, y: number, w: number, h: number, stroke: string, radius = 0, width = 1) {
-    if (radius) g.roundRect(x, -y - h, w, h, radius);
-    else g.rect(x, -y - h, w, h);
-    g.strokeColor = color(stroke);
-    g.lineWidth = width;
-    g.stroke();
+// Keep per-second income visible even with the test stockpile of 100,000.
+export function inventory(value: number) {
+    return amount(value).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
 }
 
-export function disk(g: Graphics, x: number, y: number, r: number, fill: string) {
-    g.circle(x, -y, r);
-    g.fillColor = color(fill);
-    g.fill();
+export function nodeAt(parent: Node, name: string, x: number, y: number, w: number, h: number, ax = 0, ay = 1) {
+    const node = new Node(name);
+    node.layer = Layers.Enum.UI_2D;
+    parent.addChild(node);
+    node.setPosition(x, -y);
+    const transform = node.addComponent(UITransform);
+    transform.setContentSize(w, h);
+    transform.setAnchorPoint(ax, ay);
+    return node;
 }
 
-export function ring(g: Graphics, x: number, y: number, r: number, stroke: string, width = 1) {
-    g.circle(x, -y, r);
-    g.strokeColor = color(stroke);
-    g.lineWidth = width;
-    g.stroke();
-}
-
-export type Point = [number, number];
-
-export function poly(g: Graphics, points: Point[], fill: string, border?: string, width = 1) {
-    g.moveTo(points[0][0], -points[0][1]);
-    for (const [x, y] of points.slice(1)) g.lineTo(x, -y);
-    g.close();
-    g.fillColor = color(fill);
-    g.fill();
-    if (border) {
-        g.moveTo(points[0][0], -points[0][1]);
-        for (const [x, y] of points.slice(1)) g.lineTo(x, -y);
-        g.close();
-        g.strokeColor = color(border);
-        g.lineWidth = width;
-        g.stroke();
+export function label(parent: Node, content: string, x: number, y: number, w: number, size: number,
+    tint = INK, center = false, bold = false, stroke = 0) {
+    const node = nodeAt(parent, content ? '文字 · ' + content : '数值', x, y, w, size + 9, center ? 0.5 : 0, 0.5);
+    const text = node.addComponent(Label);
+    text.fontFamily = '"Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", "Droid Sans Fallback", sans-serif';
+    text.fontSize = size;
+    text.lineHeight = size + 4;
+    text.isBold = bold;
+    text.horizontalAlign = center ? Label.HorizontalAlign.CENTER : Label.HorizontalAlign.LEFT;
+    text.verticalAlign = Label.VerticalAlign.CENTER;
+    text.overflow = Label.Overflow.SHRINK;
+    text.enableWrapText = false;
+    text.color = color(tint);
+    if (stroke) {
+        text.enableOutline = true;
+        text.outlineColor = color('#0b1121');
+        text.outlineWidth = stroke;
     }
+    text.string = content;
+    return text;
 }
 
-export function line(g: Graphics, points: Point[], stroke: string, width = 1) {
-    g.moveTo(points[0][0], -points[0][1]);
-    for (const [x, y] of points.slice(1)) g.lineTo(x, -y);
-    g.strokeColor = color(stroke);
-    g.lineWidth = width;
-    g.stroke();
-}
-
-function radial(x: number, y: number, radius: number, sides: number, turn = Math.PI / 8): Point[] {
-    return Array.from({ length: sides }, (_, index) => {
-        const angle = turn + index / sides * Math.PI * 2;
-        return [x + Math.cos(angle) * radius, y + Math.sin(angle) * radius];
-    });
-}
-
-export function icon(g: Graphics, kind: Upgrade | 'ore' | 'oil' | 'pause' | 'play' | 'base' | 'target',
-    x: number, y: number, size: number, tint: string) {
-    const s = size / 24;
-    const p = (points: Point[]) => points.map(([dx, dy]): Point => [x + dx * s, y + dy * s]);
-    const stroke = (points: Point[]) => line(g, p(points), tint, 1.8 * s);
-    const shape = (points: Point[], fill = tint) => poly(g, p(points), fill);
-    switch (kind) {
-        case 'ore':
-            shape([[-8, 1], [-4, -7], [4, -9], [8, -2], [6, 7], [-3, 9]]);
-            shape([[-4, -7], [4, -9], [2, 0], [-8, 1]], '#fff1b5');
-            shape([[2, 0], [8, -2], [6, 7], [-3, 9]], '#ac7242');
-            return;
-        case 'oil':
-            shape([[0, -9], [7, 1], [7, 5], [4, 8], [-4, 8], [-7, 5], [-7, 1]]);
-            line(g, p([[-4, 2], [-4, 4], [-2, 6]]), '#fff3c1', 1.25 * s);
-            return;
-        case 'capacity':
-            ring(g, x, y - 4 * s, 3.3 * s, tint, 1.7 * s);
-            stroke([[-8, 8], [-8, 4], [-4, 1], [4, 1], [8, 4], [8, 8]]);
-            return;
-        case 'miner':
-            stroke([[-7, 8], [4, -5]]);
-            stroke([[-7, -6], [0, -8], [6, -5], [9, 0]]);
-            return;
-        case 'driller':
-            stroke([[-8, 8], [0, -8], [8, 8], [-8, 8]]);
-            stroke([[-5, 2], [5, 2]]);
-            stroke([[0, -8], [0, 8]]);
-            return;
-        case 'elite':
-        case 'rifle':
-        case 'heavy':
-            shape([[-9, -1], [1, -1], [1, -4], [5, -4], [5, -1], [10, -1], [10, 2], [1, 2],
-                [-3, 6], [-6, 6], [-4, 2], [-9, 2]]);
-            if (kind === 'heavy' || kind === 'elite') stroke([[-8, -6], [1, -6]]);
-            return;
-        case 'flamer':
-            shape([[2, -10], [7, -2], [8, 3], [5, 8], [0, 10], [-5, 7], [-7, 2], [-4, -5], [-2, -1]]);
-            shape([[0, 1], [4, 6], [1, 9], [-2, 7]], '#fff4cc');
-            return;
-        case 'tankCamp':
-        case 'tankTech':
-        case 'tank':
-        case 'tank2':
-        case 'tank3':
-            box(g, x - 9 * s, y - 4 * s, 17 * s, 11 * s, tint, 2 * s);
-            box(g, x - 4 * s, y - 8 * s, 8 * s, 7 * s, tint, s);
-            stroke([[0, -6], [10, -6]]);
-            stroke([[-8, 9], [7, 9]]);
-            return;
-        case 'airCamp':
-        case 'airTech':
-        case 'fighter':
-            shape([[10, 0], [1, 2], [-5, 9], [-2, 2], [-9, 4], [-7, 0], [-9, -4], [-2, -2], [-5, -9], [1, -2]]);
-            return;
-        case 'fighter2':
-            shape([[11, 0], [1, 3], [-7, 10], [-9, 6], [-5, 0], [-9, -6], [-7, -10], [1, -3]]);
-            return;
-        case 'carrier':
-            shape([[10, 0], [5, 6], [-6, 6], [-10, 4], [-10, -4], [-6, -6], [5, -6]]);
-            line(g, p([[-7, 0], [6, 0]]), '#24393d', 1.5 * s);
-            return;
-        case 'infantryTech':
-        case 'mechanicalTech':
-        case 'flightTech':
-        case 'carrierTech': {
-            const symbols = { infantryTech: 'flamer', mechanicalTech: 'tank', flightTech: 'fighter', carrierTech: 'carrier' } as const;
-            icon(g, symbols[kind], x, y, size, tint);
-            return;
-        }
-        case 'oilUnlock':
-        case 'waveOil':
-            icon(g, 'oil', x, y, size, tint);
-            return;
-        case 'waveOre':
-            icon(g, 'ore', x, y, size, tint);
-            return;
-        case 'barracks':
-        case 'armor':
-        case 'base':
-            stroke([[0, -9], [8, -6], [7, 3], [4, 8], [0, 10], [-4, 8], [-7, 3], [-8, -6], [0, -9]]);
-            stroke([[0, -4], [0, 5]]);
-            stroke([[-4, 0], [4, 0]]);
-            return;
-        case 'repair':
-            stroke([[-9, 1], [-5, 1], [-2, -6], [2, 7], [5, 1], [9, 1]]);
-            return;
-        case 'tankDamage':
-        case 'airDamage':
-        case 'damage':
-            shape([[-8, 6], [4, -8], [8, -8], [8, -4], [-5, 9]]);
-            stroke([[-8, 0], [0, 8]]);
-            return;
-        case 'tankRate':
-        case 'airRate':
-        case 'rate':
-            shape([[2, -10], [-7, 2], [-1, 2], [-3, 10], [8, -3], [2, -3]]);
-            return;
-        case 'pause':
-            box(g, x - 5 * s, y - 6 * s, 3 * s, 12 * s, tint, s);
-            box(g, x + 2 * s, y - 6 * s, 3 * s, 12 * s, tint, s);
-            return;
-        case 'play':
-            shape([[-4, -7], [7, 0], [-4, 7]]);
-            return;
-        case 'target':
-            ring(g, x, y, 6 * s, tint, 1.5 * s);
-            stroke([[-10, 0], [-4, 0]]);
-            stroke([[4, 0], [10, 0]]);
-            stroke([[0, -10], [0, -4]]);
-            stroke([[0, 4], [0, 10]]);
-    }
-}
-
-export function arenaGround(g: Graphics, top: number, bottom: number, cx: number, cy: number) {
-    box(g, 0, top, 540, bottom - top, '#754938');
-    const radius = Math.min(243, bottom - cy, cy - top);
-    for (let band = 0; band < 7; band++) disk(g, cx, cy, radius * (1 - band / 8), '#ffaf7207');
-    for (let i = 0; i < 230; i++) {
-        const x = ((i * 167 + i * i * 23) % 1051) / 1051 * 535;
-        const y = top + 6 + ((i * 131 + i * i * 39) % 733) / 733 * (bottom - top - 12);
-        const near = Math.hypot(x - cx, y - cy);
-        if (near < 52) continue;
-        if (i % 17 === 0) {
-            poly(g, [[x - 9, y + 4], [x - 7, y - 3], [x - 1, y - 6], [x + 7, y - 1], [x + 13, y + 3],
-                [x + 5, y + 7]], '#482d25');
-            poly(g, [[x - 8, y + 2], [x - 6, y - 4], [x - 1, y - 7], [x + 5, y - 3], [x + 7, y + 2],
-                [x, y + 4]], i % 2 === 0 ? '#935d46' : '#684130');
-            line(g, [[x - 6, y - 3], [x - 1, y - 6], [x + 4, y - 3]], '#ffc48d75');
-        } else {
-            disk(g, x, y, i % 5 === 0 ? 1.5 : 0.7, i % 3 === 0 ? '#70817448' : '#0c141640');
-        }
-    }
-    const circle = radial(cx, cy, Math.min(radius, station.outer), 108);
-    for (let i = 0; i < circle.length; i += 2) {
-        line(g, [circle[i], circle[i + 1]], '#a6dded60', 1.2);
-    }
-    for (const x of [15, 525]) {
-        for (const y of [top + 13, bottom - 13]) {
-            line(g, [[x, y + (y < cy ? 17 : -17)], [x, y], [x + (x < cx ? 23 : -23), y]], '#8bada175', 1.4);
-        }
-    }
-}
-
-function outpost(g: Graphics, x: number, y: number, model: Defense) {
-    const { time } = model;
-    const damaged = model.hp < model.maxHp * 0.3;
-    const pts = (pairs: Point[]) => pairs.map(([dx, dy]): Point => [x + dx, y + dy]);
-    const part = (pairs: Point[], fill: string, edge?: string) => poly(g, pts(pairs), fill, edge);
-    g.ellipse(x + 1, -y - 25, 54, 27);
-    g.fillColor = color('#10191ac4');
-    g.fill();
-    part([[-43, 0], [-30, -23], [28, -23], [43, 0], [43, 18], [26, 34], [-26, 34], [-43, 18]], '#131e22', '#10171a');
-    part([[-40, 0], [-25, -19], [25, -19], [40, 0], [27, 23], [-27, 23]], '#647571', '#182427');
-    part([[-40, 2], [-28, 21], [28, 21], [40, 2], [40, 12], [25, 29], [-25, 29], [-40, 12]], '#3e5252', '#19292c');
-    part([[-26, -2], [-15, -17], [15, -17], [27, -3], [17, 13], [-17, 13]], '#d18e43', '#212d2d');
-    part([[-29, -3], [-29, -20], [-15, -35], [14, -35], [28, -20], [28, -3], [15, 10], [-15, 10]], '#415153', '#172329');
-    part([[-29, -20], [-15, -35], [14, -35], [28, -20], [15, -7], [-15, -7]], '#869493', '#263436');
-    part([[15, -7], [28, -20], [28, -3], [15, 10]], '#485e60');
-    part([[-29, -20], [-15, -7], [-15, 10], [-29, -3]], '#526769');
-    part([[-13, -6], [13, -6], [13, 10], [-13, 10]], '#27383b', '#17262b');
-    box(g, x - 8, y - 3, 16, 12, '#557170', 2);
-    box(g, x - 7, y, 14, 2, damaged ? '#ff8d72' : '#9cf5d2', 1);
-    part([[-22, -21], [-15, -29], [-1, -29], [-7, -20], [-15, -16]], '#b3c3bd');
-    part([[8, -30], [15, -30], [23, -21], [17, -17], [9, -24]], '#dfa85e');
-    line(g, pts([[-32, 11], [-25, 18], [-17, 18]]), '#e6b36c', 2.5);
-    line(g, pts([[32, 11], [25, 18], [17, 18]]), '#e6b36c', 2.5);
-    for (const dx of [-34, 34]) disk(g, x + dx, y + 4, 2, '#a9f2d1');
-    disk(g, x, y - 25, 10, '#213638');
-    ring(g, x, y - 25, 9, '#9fb4aa');
-    const sweep = time * 1.8;
-    poly(g, [[x, y - 25], [x + Math.cos(sweep) * 8, y - 25 + Math.sin(sweep) * 8],
-        [x + Math.cos(sweep - 0.7) * 8, y - 25 + Math.sin(sweep - 0.7) * 8]], '#95f4cf90');
-    disk(g, x, y - 25, 1.7, '#95f4cf');
-    for (let i = 1; i < model.levels.base; i++) {
-        const offset = (i - 2) * 9;
-        box(g, x + offset - 3, y + 17, 6, 3, '#9de6c5', 1);
-    }
-    line(g, pts([[20, -23], [24, -44], [29, -46]]), '#8fa69c', 1.5);
-    disk(g, x + 29, y - 46, 2, Math.sin(time * 5) > 0 ? '#ffc377' : '#996c49');
-}
-
-const unitTints: Record<Soldier['kind'], string> = {
-    rifle: '#8de8c0', flamer: '#ff9972', heavy: '#eec578', elite: '#c4a7ee',
-    tank: '#e6d893', tank2: '#e9a575', tank3: '#cdb3ff', fighter: '#9ddffc', fighter2: '#aebcff', carrier: '#bee6f6',
-};
-
-function drawUnit(g: Graphics, soldier: Soldier, x: number, y: number) {
-    const { kind, facing } = soldier;
-    const tint = unitTints[kind];
-    const scale = kind === 'tank3' ? 1.24 : kind === 'tank2' || kind === 'fighter2' ? 1.1 : 1;
-    const scaleX = Math.cos(facing) < 0 ? -scale : scale;
-    const project = ([dx, dy]: Point): Point => [x + dx * scaleX, y + dy * scale];
-    const shape = (points: Point[], fill: string) => poly(g, points.map(project), fill, '#172a2d');
-    if (kind === 'tank' || kind === 'tank2' || kind === 'tank3') {
-        disk(g, x, y + 4, 14 * scale, '#132125ab');
-        shape([[-11, -9], [9, -9], [11, -6], [11, -3], [-11, -3]], '#172429');
-        shape([[-11, 3], [11, 3], [11, 6], [9, 9], [-11, 9]], '#172429');
-        shape([[-10, -6], [8, -6], [11, 0], [8, 6], [-10, 6]], '#748373');
-        disk(g, x, y, 5.3 * scale, tint);
-        line(g, [[x, y], project([kind === 'tank2' ? 19 : 16, 0])], tint, 3.4 * scale);
-    } else if (kind === 'fighter' || kind === 'fighter2' || kind === 'carrier') {
-        const carrier = kind === 'carrier';
-        disk(g, x + 3, y + 8, carrier ? 16 : 11, '#13212582');
-        shape(carrier
-            ? [[19, 0], [12, 8], [5, 12], [-13, 12], [-17, 6], [-17, -6], [-13, -12], [5, -12], [12, -8]]
-            : [[14, 0], [3, 2], [-5, 11], [-3, 3], [-10, 5], [-7, 0], [-10, -5], [-3, -3], [-5, -11], [3, -2]], tint);
-        line(g, [project(carrier ? [-12, 0] : [-6, 0]), project(carrier ? [12, 0] : [6, 0])], '#447389', 2);
-        for (const side of [-1, 1]) {
-            const [tx, ty] = project([carrier ? -9 : -3, side * (carrier ? 8 : 3)]);
-            disk(g, tx, ty, 1.5, '#e4faff');
-        }
-    } else {
-        const heavy = kind === 'heavy';
-        disk(g, x, y + 3, heavy ? 11 : 8, '#132125a0');
-        disk(g, x, y, heavy ? 8.5 : 6.5, '#324f4c');
-        ring(g, x, y, heavy ? 8.3 : 6.3, tint, 1.25);
-        if (kind === 'flamer' || kind === 'elite') {
-            const [px, py] = project([-5, 0]);
-            disk(g, px, py, 3, '#ad5241');
-        }
-        line(g, [[x, y], project([12, 0])], tint, heavy ? 3.6 : 2.4);
-        disk(g, x, y, heavy ? 4.5 : 3.6, tint);
-        disk(g, x - 1, y - 1.7, 1.8, '#e8fff4');
-    }
-}
-
-export function arenaActors(g: Graphics, model: Defense, cx: number, cy: number, top: number, bottom: number,
-    shadows: Graphics, art?: BattleArt) {
-    g.clear();
-    shadows.clear();
-    const shadow = (x: number, y: number, radius: number) => {
-        shadows.ellipse(x, -y, radius, radius * 0.36);
-        shadows.fillColor = color('#28171580');
-        shadows.fill();
+// Separate hit boxes keep the interactive area stable during press feedback and scrolling.
+export function button(parent: Node, name: string, x: number, y: number, w: number, h: number,
+    action: () => void, face?: Sprite) {
+    const hit = nodeAt(parent, name, x, y, w, h);
+    let finger: number | null | undefined;
+    let scale = 1;
+    const release = () => {
+        finger = undefined;
+        if (face?.isValid) face.node.setScale(scale, scale, 1);
     };
-    const ping = (model.time % 3.6) / 3.6;
-    ring(g, cx, cy, 50 + ping * 110, '#92f8ca' + Math.round(48 * (1 - ping)).toString(16).padStart(2, '0'));
-    for (let i = 0; i < 18; i++) {
-        const x = (i * 91 + model.time * (5 + i % 3)) % 526 + 7;
-        const y = top + ((i * 137 + i * i * 7) % 379) / 379 * (bottom - top);
-        disk(g, x, y, i % 5 === 0 ? 1.6 : 0.8, i % 3 === 0 ? '#e4bd7b8a' : '#addaca65');
-    }
+    hit.on(Node.EventType.TOUCH_START, (e: EventTouch) => {
+        if (finger !== undefined) return;
+        finger = e.getID();
+        scale = face?.node.scale.x ?? 1;
+        face?.node.setScale(scale * 0.96, scale * 0.96, 1);
+    });
+    hit.on(Node.EventType.TOUCH_CANCEL, (e: EventTouch) => {
+        if (finger === e.getID()) release();
+    });
+    hit.on(Node.EventType.TOUCH_END, (e: EventTouch) => {
+        if (!hit.activeInHierarchy || finger !== e.getID()) return;
+        release();
+        action();
+    });
+    return hit;
+}
+
+export function setFill(sprite: Sprite, progress: number) {
+    sprite.fillRange = Math.min(1, Math.max(0, progress));
+    sprite.node.active = progress > 0;
+}
+
+function cutFrame(texture: Texture2D, x: number, y: number, w: number, h: number) {
+    const frame = new SpriteFrame();
+    frame.reset({ texture, rect: new Rect(x, y, w, h), originalSize: new Size(w, h) });
+    frame.packable = false;
+    return frame;
+}
+
+function place(parent: Node, name: string, frame: SpriteFrame, x: number, y: number, w: number, h: number) {
+    const node = nodeAt(parent, name, x + w / 2, y + h / 2, w, h, 0.5, 0.5);
+    const sprite = node.addComponent(Sprite);
+    sprite.sizeMode = Sprite.SizeMode.CUSTOM;
+    sprite.spriteFrame = frame;
+    return sprite;
+}
+
+export function launchScreen(parent: Node, art: Texture2D | null, title: string, width: number, height: number,
+    bottom: number, retry: () => void) {
+    const root = nodeAt(parent, '启动', -width / 2, -height / 2, width, height);
+    const frames: SpriteFrame[] = [];
+    const cy = Math.min(height * 0.914, height - bottom - 96);
+    let fill: Sprite | undefined;
     if (art) {
-        shadow(cx, cy + 26, 43);
-        art.draw('base', cx, cy - 4, 0);
+        const picture = (name: keyof typeof launchFrames, x: number, y: number, w: number, h: number) => {
+            const [u, v, rw, rh] = launchFrames[name];
+            const frame = cutFrame(art, u, v, rw, rh);
+            frames.push(frame);
+            return place(root, name, frame, x, y, w, h);
+        };
+        const w = Math.min(width * 1.35, height * 9 / 16);
+        picture('poster', (width - w) / 2, 0, w, height);
+        const track = picture('track', width / 2 - 231, cy - 11, 462, 22);
+        track.spriteFrame!.insetLeft = track.spriteFrame!.insetRight = 17;
+        track.type = Sprite.Type.SLICED;
+        fill = picture('fill', width / 2 - 220, cy - 6, 440, 12);
+        fill.type = Sprite.Type.FILLED;
+        fill.fillType = Sprite.FillType.HORIZONTAL;
+        fill.fillStart = 0;
+    } else {
+        label(root, title, width / 2, height / 2, width - 60, 48, AMBER, true, true);
     }
-    for (const enemy of model.enemies) {
-        const x = cx + enemy.x;
-        const y = cy + enemy.y;
-        if (x < -15 || x > 555 || y < top - 10 || y > bottom + 10) continue;
-        const angle = Math.atan2(-enemy.y, -enemy.x);
-        if (art) {
-            const size = enemy.enlarged ? 1.5 : 1;
-            const height = size * (enemy.airborne ? 15 : enemy.kind === 'brute' ? 12 : 9);
-            const bob = Math.sin(model.time * (enemy.airborne ? 5 : 13) + enemy.id) * (enemy.airborne ? 2 : 0.75);
-            shadow(x, y + height, height);
-            art.draw(enemy.airborne ? 'flyer' : enemy.kind, x, y + bob, angle, size, enemy.hit > 0.07);
-            if (enemy.hp < enemy.maxHp) {
-                box(g, x - 9, y - height - 6, 18, 3, '#281519', 1);
-                box(g, x - 9, y - height - 6, 18 * enemy.hp / enemy.maxHp, 3, '#ff6652', 1);
-            }
-            continue;
-        }
-        const scale = (enemy.kind === 'brute' ? 1.45 : enemy.kind === 'runner' ? 0.8 : 1) * (enemy.enlarged ? 1.5 : 1);
-        const project = (dx: number, dy: number): Point => [
-            x + (dx * Math.cos(angle) - dy * Math.sin(angle)) * scale,
-            y + (dx * Math.sin(angle) + dy * Math.cos(angle)) * scale,
-        ];
-        disk(g, x + 2, y + 4, 10 * scale, '#141b20ae');
-        for (const side of [-1, 1]) {
-            if (enemy.airborne) {
-                poly(g, [project(5, 0), project(-3, side * 14), project(-8, side * 11), project(-5, 0)],
-                    '#96c3ed', '#354764');
-                continue;
-            }
-            for (const offset of [-5, 0, 5]) {
-                const stride = Math.sin(model.time * enemy.speed * 0.34 + offset + enemy.id) * 2;
-                line(g, [project(offset, 4 * side), project(offset - 2, 8 * side), project(offset + stride - 4, 10 * side)],
-                    '#c47963', 1.6 * scale);
-            }
-        }
-        poly(g, [project(-10, 0), project(-5, -6), project(4, -6), project(10, -3), project(10, 3),
-            project(4, 6), project(-5, 6)], enemy.hit > 0 ? '#ffcfac'
-            : enemy.airborne ? '#6988bd' : enemy.kind === 'runner' ? '#e79364' : '#ad5a53', '#34272a');
-        line(g, [project(-6, -4), project(2, -3), project(6, -1)], '#ffb088', scale);
-        const [eyeX, eyeY] = project(7, 0);
-        disk(g, eyeX, eyeY, 1.65 * scale, '#ffe2aa');
-        if (enemy.hp < enemy.maxHp) {
-            box(g, x - 9, y - 15 * scale, 18, 2.5, '#172225', 1);
-            box(g, x - 9, y - 15 * scale, 18 * enemy.hp / enemy.maxHp, 2.5, '#f88e76', 1);
-        }
+    const status = label(root, '', width / 2, cy + 40, width - 90, 22, INK, true, true, 2);
+    const hit = button(root, '重试', width / 2 - 274, cy - 26, 548, 110, retry);
+    const update = (value: number, failed: boolean) => {
+        if (fill) setFill(fill, value);
+        hit.active = failed;
+        status.color = color(failed ? AMBER : INK);
+        status.string = failed ? '资源加载失败，点击重试' : '正在部署基地  ' + Math.round(value * 100) + '%';
+    };
+    const destroy = () => {
+        root.active = false;
+        root.destroy();
+        for (const frame of frames) frame.destroy();
+    };
+    return { update, destroy };
+}
+
+/** All screens and combat pools share these frames, including across resize and purchases. */
+export class Visuals {
+    private readonly frames = new Map<ArtKey, SpriteFrame>();
+
+    static async load(onProgress: (fraction: number) => void) {
+        let completed = 0;
+        const loaded = await Promise.all(textures.map(name => new Promise<Texture2D>((resolve, reject) =>
+            resources.load(name + '/texture', Texture2D, (error, texture) => {
+                if (error) return reject(error);
+                onProgress(++completed / textures.length);
+                resolve(texture);
+            }))));
+        return new Visuals(loaded);
     }
-    if (!art) outpost(g, cx, cy, model);
-    for (const soldier of model.squad) {
-        const post = stationPoint(soldier.postAngle);
-        ring(g, cx + post.x, cy + post.y, 3.5, unitTints[soldier.kind] + '96');
-    }
-    for (const soldier of model.squad) {
-        const x = cx + soldier.x;
-        const y = cy + soldier.y;
-        if (art) {
-            const flying = soldier.kind === 'fighter' || soldier.kind === 'fighter2' || soldier.kind === 'carrier';
-            if (soldier.kind === 'tank3') shadow(x, y + 19, 18);
-            else shadow(x, y + (flying ? 19 : 10), flying ? 17 : 12);
-            const hover = flying ? 2 * Math.sin(model.time * 3 + soldier.postAngle) : 0;
-            art.draw(soldier.kind, x, y + hover, soldier.facing);
-        } else drawUnit(g, soldier, x, y);
-    }
-    art?.finish();
-    for (const effect of model.effects) {
-        const x = cx + effect.x;
-        const y = cy + effect.y;
-        const tint = effect.style === 'air' ? '#acebff' : effect.style ? '#ffd388' : '#adffda';
-        if (effect.type === 'flame') {
-            const dx = effect.toX - effect.x;
-            const dy = effect.toY - effect.y;
-            const angle = Math.atan2(dy, dx);
-            const range = Math.hypot(dx, dy);
-            const sector: Point[] = [[x, y]];
-            for (let i = 0; i <= 8; i++) {
-                const edge = angle + flameHalfAngle * (i / 4 - 1);
-                sector.push([x + Math.cos(edge) * range, y + Math.sin(edge) * range]);
+
+    private constructor(private readonly sheets: Texture2D[]) {
+        for (const texture of sheets) texture.addRef();
+        const [army, command, frontier, basin, hangar, dispatches, abilities, invasion] = sheets;
+        const register = (key: ArtKey, texture: Texture2D, x = 0, y = 0, w = texture.width, h = texture.height) => {
+            const frame = cutFrame(texture, x, y, w, h);
+            if (key in borders) {
+                const [horizontal, vertical] = borders[key as Plate];
+                frame.insetLeft = frame.insetRight = horizontal;
+                frame.insetTop = frame.insetBottom = vertical;
             }
-            poly(g, sector, '#f98b5260');
-            for (let i = 0; i < 9; i++) {
-                const progress = (model.time * 3 + i / 9) % 1;
-                const spread = angle + flameHalfAngle * Math.sin(i * 4.2) * 0.82;
-                disk(g, x + Math.cos(spread) * range * progress, y + Math.sin(spread) * range * progress,
-                    2 + progress * 5, progress < 0.4 ? '#ffd388bc' : '#ff824b95');
-            }
-        } else if (effect.type === 'shot' || effect.type === 'strike') {
-            const end: Point = [cx + effect.toX, cy + effect.toY];
-            const dx = end[0] - x;
-            const dy = end[1] - y;
-            const angle = Math.atan2(dy, dx);
-            const start = Math.min(14, Math.hypot(dx, dy) * 0.42);
-            const muzzle: Point = [x + Math.cos(angle) * start, y + Math.sin(angle) * start];
-            if (effect.style === 'flame') {
-                const t = 1 - effect.time / 0.115;
-                const px = muzzle[0] + (end[0] - muzzle[0]) * t;
-                const py = muzzle[1] + (end[1] - muzzle[1]) * t;
-                line(g, [[px - Math.cos(angle) * 12, py - Math.sin(angle) * 12], [px, py]], '#ff721a', 4);
-                disk(g, px, py, 4.5, '#ff9724');
-                disk(g, px, py, 2.7, '#fff5a2');
-                continue;
-            }
-            line(g, [muzzle, end], effect.type === 'strike' ? '#ff8b64' : tint, effect.style ? 2.5 : 1.15);
-            disk(g, muzzle[0], muzzle[1], 2.6, tint);
-        } else {
-            const burst = effect.type === 'burst';
-            const progress = 1 - effect.time / (burst ? 0.32 : 0.22);
-            const radius = 4 + progress * ((effect.radius ?? 17) - 4);
-            ring(g, x, y, radius, burst ? '#f9af796d' : tint, burst ? 1.3 : 1);
-            if (burst || effect.radius) {
-                for (const [dx, dy] of radial(x, y, radius * 0.75, 6)) {
-                    disk(g, dx, dy, 1.7 - progress, '#ffba88');
-                }
-            }
+            this.frames.set(key, frame);
+        };
+        for (const key of Object.keys(unitFrames) as UnitKey[]) {
+            const [x, y, w, h] = unitFrames[key];
+            register(key, army, x, y, w, h);
         }
+        for (const key of Object.keys(commandFrames) as (keyof typeof commandFrames)[]) {
+            const [x, y, w, h] = commandFrames[key];
+            register(key, command, x, y, w, h);
+        }
+        for (const key of Object.keys(abilityFrames) as (keyof typeof abilityFrames)[]) {
+            const [x, y, w, h] = abilityFrames[key];
+            register(key, abilities, x, y, w, h);
+        }
+        for (const key of Object.keys(invasionFrames) as (keyof typeof invasionFrames)[]) {
+            const [x, y, w, h] = invasionFrames[key];
+            register(key, invasion, x, y, w, h);
+        }
+        // Only clip the colored interior. The track keeps its steel end caps at every fill level.
+        for (const key of ['health', 'wave', 'progress'] as const) {
+            const [x, y, w, h] = commandFrames[key];
+            register(`${key}Fill`, command, x + 17, y + 8, w - 34, h - 16);
+        }
+        // Solid inner texture for modal dimming, scroll stencils and the low-HP gauge.
+        for (const [key, source] of [['shade', 'frame'], ['danger', 'red']] as const) {
+            const [x, y, w, h] = commandFrames[source];
+            register(key, command, x + Math.floor(w / 2) - 8, y + Math.floor(h / 2) - 8, 16, 16);
+        }
+        register('frontier', frontier);
+        register('basin', basin);
+        register('hangar', hangar);
+        const height = dispatches.height / banners.length;
+        banners.forEach((key, i) => register(key, dispatches, 0, i * height + 2, dispatches.width, height - 4));
+    }
+
+    destroy() {
+        for (const frame of this.frames.values()) frame.destroy();
+        this.frames.clear();
+        for (const texture of this.sheets) texture.decRef();
+    }
+
+    frame(key: ArtKey) { return this.frames.get(key)!; }
+
+    picture(parent: Node, key: ArtKey, x: number, y: number, w: number, h: number, tint?: string) {
+        const sprite = place(parent, key, this.frame(key), x, y, w, h);
+        if (tint) sprite.color = color(tint);
+        return sprite;
+    }
+
+    icon(parent: Node, key: ArtKey, cx: number, cy: number, maxW: number, maxH = maxW, tint?: string) {
+        const rect = this.frame(key).rect;
+        const ratio = Math.min(maxW / rect.width, maxH / rect.height);
+        const w = rect.width * ratio, h = rect.height * ratio;
+        return this.picture(parent, key, cx - w / 2, cy - h / 2, w, h, tint);
+    }
+
+    panel(parent: Node, key: Plate, x: number, y: number, w: number, h: number, tint?: string) {
+        const sprite = this.picture(parent, key, x, y, w, h, tint);
+        sprite.type = Sprite.Type.SLICED;
+        this.skin(sprite, key, w, h);
+        return sprite;
+    }
+
+    skin(sprite: Sprite, key: Plate, w: number, h: number) {
+        const scale = borders[key][2];
+        sprite.spriteFrame = this.frame(key);
+        sprite.node.getComponent(UITransform)!.setContentSize(w / scale, h / scale);
+        sprite.node.setScale(scale, scale, 1);
+    }
+
+    action(parent: Node, title: string, key: Plate, x: number, y: number, w: number, h: number,
+        action?: () => void, name = title, size = 19) {
+        const face = this.panel(parent, key, x, y, w, h, action ? undefined : '#bbc3d4');
+        const bright = key === 'jade' || key === 'amber' || key === 'deploy';
+        const caption = label(parent, title, x + w / 2, y + h / 2 - 1, w - 21, size,
+            action ? (bright ? DARK : INK) : MUTED, true, true);
+        if (action) button(parent, name, x, y, w, h, action, face);
+        return caption;
+    }
+
+    control(parent: Node, key: ArtKey, name: string, x: number, y: number, size: number, action: () => void) {
+        const face = this.icon(parent, key, x, y, size);
+        const touch = Math.max(46, size + 4);
+        button(parent, name, x - touch / 2, y - touch / 2, touch, touch, action, face);
+        return face;
+    }
+
+    meter(parent: Node, key: Gauge, x: number, y: number, w: number, h: number) {
+        this.panel(parent, 'track', x, y, w, h);
+        const fill = this.picture(parent, `${key}Fill`, x + 4, y + 3, w - 8, h - 6);
+        fill.type = Sprite.Type.FILLED;
+        fill.fillType = Sprite.FillType.HORIZONTAL;
+        fill.fillStart = 0;
+        fill.fillRange = 1;
+        return fill;
+    }
+
+    overlay(parent: Node, name: string, w: number, h: number) {
+        const root = nodeAt(parent, name, 0, 0, w, h);
+        root.addComponent(BlockInputEvents);
+        this.picture(root, 'shade', -80, -160, w + 160, h + 320, '#555a83d9');
+        return root;
+    }
+
+    scroll(parent: Node, name: string, x: number, y: number, w: number, h: number, total: number,
+        offset: number, scale: number) {
+        const view = nodeAt(parent, name, x, y, w, h);
+        // Configure the sprite stencil before onLoad so Creator never constructs a graphics mask.
+        view.active = false;
+        const mask = view.addComponent(Mask);
+        mask.type = Mask.Type.SPRITE_STENCIL;
+        const stencil = mask.subComp as Sprite;
+        stencil.sizeMode = Sprite.SizeMode.CUSTOM;
+        stencil.spriteFrame = this.frame('shade');
+        view.active = true;
+        const content = nodeAt(view, '滚动内容', 0, 0, w, Math.max(total, h));
+        const scroll = view.addComponent(ScrollView);
+        scroll.horizontal = false;
+        scroll.vertical = total > h;
+        scroll.elastic = false;
+        scroll.cancelInnerEvents = true;
+        scroll.content = content;
+        if (total > h) {
+            const length = Math.max(28, h * h / total);
+            const travel = h - length;
+            const max = total - h;
+            const cx = x + w - 4;
+            const rail = nodeAt(parent, name + ' · 滚动条', cx, y + h / 2, 30, h, 0.5, 0.5);
+            this.panel(rail, 'track', -h / 2, -4, h, 8).node.angle = -90;
+            const thumb = this.panel(rail, 'progress', -length / 2, -4, length, 8);
+            thumb.node.angle = -90;
+            const sync = () => {
+                const ratio = Math.min(1, Math.max(0, scroll.getScrollOffset().y / max));
+                thumb.node.setPosition(0, travel * (0.5 - ratio));
+            };
+            content.on(Node.EventType.TRANSFORM_CHANGED, sync);
+            rail.on(Node.EventType.TOUCH_START, () => scroll.stopAutoScroll());
+            rail.on(Node.EventType.TOUCH_MOVE, (e: EventTouch) => {
+                const next = scroll.getScrollOffset().y - e.getUIDelta().y / scale * max / travel;
+                scroll.scrollToOffset(new Vec2(0, Math.min(max, Math.max(0, next))));
+                sync();
+            });
+            if (offset > 0) scroll.scrollToOffset(new Vec2(0, Math.min(max, offset)));
+            sync();
+        }
+        return { scroll, content };
     }
 }

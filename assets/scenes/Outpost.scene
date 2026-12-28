@@ -100,6 +100,7 @@
     "node": { "__id__": 2 },
     "_enabled": true,
     "__prefab": null,
+    "launchArt": { "__uuid__": "02d88a19-4b81-4296-84cc-15f4efc0835b@6c48a", "__expectedType__": "cc.Texture2D" },
     "_id": "1c0c7e72-ffbe-401c-bdfa-2e4576641e40"
   },
   {
