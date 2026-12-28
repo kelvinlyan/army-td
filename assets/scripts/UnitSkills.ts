@@ -1,4 +1,6 @@
-import type { SoldierKind } from './Defense';
+import type { Defense, Soldier, SoldierKind } from './Defense';
+
+export const unitUltimates: Partial<Record<SoldierKind, (soldier: Soldier, model: Defense) => void>> = {};
 
 export const skillLevels = [10, 30, 50] as const;
 export type SkillRank = 0 | 1 | 2 | 3;

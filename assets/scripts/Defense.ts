@@ -1,8 +1,9 @@
-import { BossKind, broodSize, enemyAt, eventInterval, finalWave, firstAirWave, openingWaves, planWave, WavePlan } from './Waves';
-import { maxBaseLevel } from './Buildings';
+import { BossKind, broodSize, enemyAt, eventInterval, finalWave, openingSeconds, openingWaves, planWave, WavePlan, waveSeconds } from './Waves';
+import { buildings, maxBaseLevel, SupportBuilding, supportBuildings } from './Buildings';
 export { finalWave } from './Waves';
 import { canTarget, isHeavy, UnitCombat } from './UnitCombat';
 import { skillLevels, skillRank, SkillRank, skillTuning } from './UnitSkills';
+import { AccessoryKey, AccessoryLevels, BattleAccessories } from './Accessories';
 
 export type SoldierKind = 'rifle' | 'flamer' | 'heavy' | 'elite' | 'tank' | 'tank2' | 'tank3' | 'fighter' | 'fighter2' | 'carrier';
 type LegacyTech = 'mechanicalTech' | 'flightTech' | 'carrierTech';
@@ -17,7 +18,8 @@ export type ResearchQuantity = typeof researchQuantities[number];
 const repeatableResearch: readonly Upgrade[] = ['armor', 'repair', 'waveOre', 'waveOil',
     'damage', 'rate', 'tankDamage', 'tankRate', 'airDamage', 'airRate'];
 export type Cost = { ore: number; oil: number };
-type Levels = Record<Upgrade, number>;
+type Levels = Record<Upgrade | SupportBuilding, number>;
+type Worker = 'miner' | 'driller';
 type EnemyKind = 'crawler' | 'runner' | 'brute';
 type Position = { x: number; y: number };
 export type Soldier = Position & {
@@ -27,7 +29,8 @@ export type Soldier = Position & {
 export type Enemy = {
     id: number; kind: EnemyKind; x: number; y: number;
     hp: number; maxHp: number; speed: number; damage: number; hit: number; airborne?: boolean;
-    attackElapsed?: number; enlarged?: boolean; boss?: BossKind; hatchling?: boolean;
+    attackElapsed?: number; enlarged?: boolean; boss?: BossKind; hatchling?: boolean; entering?: boolean;
+    wave?: number;
 };
 export type Effect = {
     type: 'shot' | 'hit' | 'burst' | 'strike' | 'flame' | 'arc' | 'pierce' | 'lockOn'
@@ -39,9 +42,10 @@ export type Effect = {
 const FULL_TURN = Math.PI * 2;
 const radians = (degrees: number) => degrees * Math.PI / 180;
 export const flameHalfAngle = radians(30);
-export const station = { inner: 120, outer: 160, tolerance: radians(10) };
+export const station = { inner: 84, outer: 112, tolerance: radians(10) };
 const postRadius = (station.inner + station.outer) / 2;
 const cityAlert = 220;
+const enemyEntryInset = 18;
 const initialGold = 100_100;
 const initialOil = 100_000;
 const initialHp = 10;
@@ -120,6 +124,8 @@ const troops: Record<SoldierKind, Troop> = {
         population: 3, branch: 'air', role: '远程空中范围打击', splash: 71, style: 'air' },
 };
 const soldierKinds = Object.keys(troops) as SoldierKind[];
+const battleBaseCosts: readonly number[] = [100, 500, 1000];
+const battleUnlocks = [['oilUnlock', 2], ['barracks', 2], ['tankCamp', 3], ['airCamp', 4]] as const;
 const unavailable: Upgrade[] = ['mechanicalTech', 'flightTech', 'carrierTech'];
 const trainingByBranch = {
     infantry: ['infantryTraining', 'infantryMastery'],
@@ -153,13 +159,13 @@ export const upgrades: Record<Upgrade, { title: string; cost: Cost; growth?: num
     fighter: { title: '飞机 1 · 战斗机', cost: { ore: 210, oil: 76 }, growth: 1.34 },
     fighter2: { title: '飞机 2 · 重型战斗机', cost: { ore: 270, oil: 105 }, growth: 1.37 },
     carrier: { title: '飞机 3 · 空中航母', cost: { ore: 340, oil: 135 }, growth: 1.40 },
-    base: { title: '基地等级', cost: { ore: 100, oil: 0 } },
+    base: { title: '基地等级', cost: { ore: battleBaseCosts[0], oil: 0 } },
     armor: { title: '基地生命值', cost: { ore: 10, oil: 0 }, increase: { ore: 8, oil: 0 } },
-    repair: { title: '基地回血速度', cost: { ore: 7, oil: 0 }, increase: { ore: 7, oil: 0 } },
+    repair: { title: '基地恢复速度', cost: { ore: 7, oil: 0 }, increase: { ore: 7, oil: 0 } },
     damage: { title: '步兵攻击力', cost: { ore: 15, oil: 0 }, increase: { ore: 7, oil: 0 } },
     rate: { title: '步兵攻速', cost: { ore: 30, oil: 0 }, increase: { ore: 8, oil: 0 } },
-    waveOre: { title: '每回合获得金矿数', cost: { ore: 10, oil: 0 }, increase: { ore: 10, oil: 0 } },
-    waveOil: { title: '每回合获得石油数', cost: { ore: 0, oil: 10 }, increase: { ore: 0, oil: 10 } },
+    waveOre: { title: '每回合获得金矿', cost: { ore: 10, oil: 0 }, increase: { ore: 10, oil: 0 } },
+    waveOil: { title: '每回合获得石油', cost: { ore: 0, oil: 10 }, increase: { ore: 0, oil: 10 } },
     oilUnlock: { title: '解锁石油', cost: { ore: 100, oil: 0 } },
     barracks: { title: '解锁步兵营', cost: { ore: 100, oil: 0 } },
     infantryTech: { title: '步兵科技', cost: { ore: 1000, oil: 500 } },
@@ -183,7 +189,7 @@ export const upgrades: Record<Upgrade, { title: string; cost: Cost; growth?: num
 };
 
 type SaveProgress = {
-    levels: Levels; ore: number; oil: number; hp: number;
+    levels: Levels; ore: number; oil?: number; hp: number;
     wave: number; kills: number; time: number; remaining: number; timer: number;
     enemies: Enemy[];
 };
@@ -204,6 +210,8 @@ const objectiveCooldown = 120;
 type Save = SaveProgress & {
     version: 11; squad: Soldier[]; claimedObjectives: number; mission: Objective;
     waveEvent: WaveEvent; freePurchases?: Upgrade[];
+    inBattle?: boolean; bonusWorkers?: Record<Worker, number>;
+    roundRemaining?: number; waveFlyers?: boolean;
     adRewards?: { openingClaimed: boolean; populationClaimed: boolean };
     adRewardProgress?: AdRewardProgress;
 };
@@ -215,9 +223,10 @@ const initialLevels: Levels = {
     tank2: 0, tank3: 0, tankCamp: 0, tankDamage: 0, tankRate: 0, tankTech: 0,
     fighter2: 0, airCamp: 0, airDamage: 0, airRate: 0, airTech: 0,
     infantryTraining: 0, infantryMastery: 0, tankTraining: 0, tankMastery: 0, airTraining: 0, airMastery: 0,
+    goldMine: 0, oilRefinery: 0, goldWorks: 0, bountyCenter: 0,
 };
 const legacyKeys: Upgrade[] = ['capacity', 'miner', 'driller', 'rifle', 'heavy', 'armor', 'repair', 'damage', 'rate'];
-const levelKeys = Object.keys(initialLevels) as Upgrade[];
+const levelKeys = Object.keys(initialLevels).filter(key => !supportBuildings.some(building => building === key)) as Upgrade[];
 const version11Keys = levelKeys.filter(key => !campResearch.some(research => research === key));
 const version9Keys = version11Keys.filter(key => !['fighter2', 'airCamp', 'airDamage', 'airRate', 'airTech'].includes(key));
 const version5Keys = version9Keys.filter(key => !['tank2', 'tank3', 'tankCamp', 'tankDamage', 'tankRate', 'tankTech'].includes(key));
@@ -254,15 +263,20 @@ export class Defense {
     levels = { ...initialLevels };
     unitUpgrades: Partial<Record<SoldierKind, number>> = {};
     combat = new UnitCombat(this, rangeUnit);
+    accessories: BattleAccessories;
+    private accessoryTickets = 0;
+    private barrierTargets = new WeakMap<Enemy, object>();
     private inBattle = false;
+    private bonusWorkers: Record<Worker, number> = { miner: 0, driller: 0 };
     ore = initialGold;
-    oil = initialOil;
+    oil = 0;
     hp = initialHp;
     wave = 0;
     kills = 0;
     time = 0;
     remaining = 0;
-    timer = 10;
+    timer = 0;
+    roundRemaining = openingSeconds;
     enemies: Enemy[] = [];
     effects: Effect[] = [];
     squad = stationedSquad(this.levels);
@@ -271,7 +285,6 @@ export class Defense {
     private nextId = 1;
     private dispatches = 0;
     private wavePlan?: WavePlan;
-    private previewPlan?: WavePlan;
     private spawnedExtras = 0;
     bossesDefeated = 0;
     damageTaken = 0;
@@ -281,14 +294,17 @@ export class Defense {
     purchaseBonus = '';
     private adRewardProgress: AdRewardProgress = { next: 0, unlocked: false };
 
-    constructor(private readonly random = Math.random) {
+    constructor(private readonly random = Math.random, private readonly ticketRandom = Math.random) {
         this.mission = this.rollObjective();
         this.waveEvent = this.rollWaveEvent();
+        this.accessories = new BattleAccessories(this, random);
     }
 
     private rollWaveEvent() {
         return waveEventKinds[Math.floor(this.random() * waveEventKinds.length)];
     }
+
+    get eventKind() { return this.waveEvent; }
 
     get eventDescription() {
         const count = this.freePurchases.size;
@@ -312,8 +328,7 @@ export class Defense {
         if (this.finished) return undefined;
         const node = adRewardNodes[this.adRewardProgress.next];
         if (!node) return undefined;
-        const clearedWave = this.preparing ? this.wave : this.wave - 1;
-        const eligible = clearedWave >= node.clearedWave
+        const eligible = this.clearedWaves >= node.clearedWave
             && (!node.requiresFullPopulation || this.population >= this.capacity);
         return this.adRewardProgress.unlocked || eligible ? node : undefined;
     }
@@ -330,12 +345,24 @@ export class Defense {
     private unlockAdReward() {
         if (this.adReward) this.adRewardProgress.unlocked = true;
     }
-    get oreRate() { return (1 + this.levels.miner) * (this.waveEvent === 'ore' ? eventBoost : 1); }
-    get oilUnlocked() { return this.levels.base >= 2; }
+    workerCount(worker: Worker) {
+        return this.levels[worker] + this.bonusWorkers[worker];
+    }
+
+    workerRate(worker: Worker) {
+        const mining = worker === 'miner';
+        const level = this.levels[mining ? 'goldMine' : 'oilRefinery'];
+        const event = mining ? 'ore' : 'oil';
+        return (level >= 5 ? 1.2 : 1) * (this.waveEvent === event ? eventBoost : 1);
+    }
+
+    get oreRate() { return (1 + this.workerCount('miner')) * this.workerRate('miner'); }
+    get oilUnlocked() { return this.inBattle ? this.levels.oilUnlock > 0 : this.levels.base >= 2; }
+    get battleBaseUpgradeCost(): number | undefined { return battleBaseCosts[this.levels.base - 1]; }
     get barracksUnlocked() { return this.levels.barracks > 0; }
     get tankCampUnlocked() { return this.levels.tankCamp > 0; }
     get airCampUnlocked() { return this.levels.airCamp > 0; }
-    get oilRate() { return this.oilUnlocked ? (1 + this.levels.driller) * (this.waveEvent === 'oil' ? eventBoost : 1) : 0; }
+    get oilRate() { return this.oilUnlocked ? (1 + this.workerCount('driller')) * this.workerRate('driller') : 0; }
     private campBonus(branch: Troop['branch']) { return this.levels[campByBranch[branch]] >= 3 ? 20 : 0; }
     get infantryDamage() { return 100 + this.levels.damage * damageStep + this.campBonus('infantry'); }
     get infantrySpeed() { return 100 + this.levels.rate * speedStep + this.campBonus('infantry'); }
@@ -346,13 +373,14 @@ export class Defense {
     get maxHp() { return initialHp + this.levels.armor * armorStep; }
     get repair() { return initialRepair + this.levels.repair * repairStep; }
     get lost() { return this.hp <= 0; }
-    get preparing() { return this.remaining === 0 && this.enemies.length === 0; }
-    get clearedWaves() { return Math.max(0, this.wave - Number(this.lost || !this.preparing)); }
-    get settlement() {
+    get clearedWaves() { return Math.max(0, this.wave - Number(this.lost || this.roundRemaining > 0)); }
+    get earnedGold() { return this.clearedWaves * 10; }
+    get settlement(): { gold: number; blueprints: number; tickets?: number } {
         const cleared = this.clearedWaves;
-        return { gold: cleared * 10 + this.kills, blueprints: cleared * 5, oil: this.oilUnlocked ? cleared * 5 : 0 };
+        return { gold: this.earnedGold, blueprints: cleared * 5,
+            ...(this.accessoryTickets ? { tickets: this.accessoryTickets } : {}) };
     }
-    get won() { return !this.lost && this.wave >= finalWave && this.preparing; }
+    get won() { return !this.lost && this.wave >= finalWave && this.roundRemaining === 0; }
     get finished() { return this.lost || this.won; }
     private get openingWave() { return this.wave >= 1 && this.wave <= openingWaves.through; }
     get canFieldAntiAir() {
@@ -362,20 +390,11 @@ export class Defense {
     get hasAntiAir() { return this.squad.some(s => troops[s.kind].targets !== 'ground'); }
     get needsAirDefense() { return this.forecast.hasFlyers && !this.hasAntiAir; }
     get forecast() {
-        // Keep the current roster fixed during combat. A new event or a newly unlocked
-        // anti-air unit can alter the next wave without rewriting the previous total.
-        if (!this.preparing || this.finished) {
-            if (this.wavePlan?.wave !== this.wave) {
-                this.wavePlan = planWave(this.wave, this.canFieldAntiAir, this.waveEvent === 'enemyCount');
-            }
-            return this.wavePlan;
+        if (this.wave === 0) return planWave(1, this.canFieldAntiAir, this.waveEvent === 'enemyCount');
+        if (this.wavePlan?.wave !== this.wave) {
+            this.wavePlan = planWave(this.wave, this.canFieldAntiAir, this.waveEvent === 'enemyCount');
         }
-        const n = this.wave + 1;
-        const flyers = n >= firstAirWave && this.canFieldAntiAir;
-        if (this.previewPlan?.wave !== n || this.previewPlan.flyers !== flyers) {
-            this.previewPlan = planWave(n, flyers, this.waveEvent === 'enemyCount');
-        }
-        return this.previewPlan;
+        return this.wavePlan;
     }
     get waveSize() {
         const plan = this.wavePlan?.wave === this.wave ? this.wavePlan
@@ -383,11 +402,6 @@ export class Defense {
         return plan.count + this.spawnedExtras;
     }
     get boss() { return this.enemies.find(enemy => enemy.boss); }
-    callNextWave() {
-        if (this.finished || !this.preparing || this.timer <= 0) return false;
-        this.timer = 0;
-        return true;
-    }
     waveSupply(wave: number): Cost {
         return {
             ore: 24 + wave * 6 + this.levels.waveOre * waveSupplyStep,
@@ -441,14 +455,11 @@ export class Defense {
         this.advanceObjective('earnOil', oil);
     }
     get waveProgress() {
-        if (this.won) return 1;
-        return this.preparing ? 1 - Math.max(0, this.timer) / this.forecast.prep
-            : Math.max(0, 1 - (this.remaining + this.enemies.length) / this.waveSize);
+        return 1 - this.roundRemaining / (this.wave === 0 ? openingSeconds : waveSeconds);
     }
 
-    description(key: Upgrade, quantity: ResearchQuantity = 1): string {
+    description(key: Upgrade): string {
         const level = this.levels[key];
-        const steps = this.researchSteps(key, quantity);
         if (isSoldierKind(key)) {
             const { population, branch } = troops[key];
             if (branch !== 'infantry' && !this.oilUnlocked) return `需解锁石油 · 占 ${population} 人口`;
@@ -458,25 +469,22 @@ export class Defense {
             case 'capacity': return `上限 ${this.capacity}  →  ${this.capacity + 5}`;
             case 'miner': return '每人 +1 金矿 / 秒 · 占 1 人口';
             case 'driller': return '每人 +1 石油 / 秒 · 占 1 人口';
-            case 'base': return level === maxBaseLevel ? '基地已达到最高等级'
-                : level === 1 ? '升至 Lv.2 · 开放石油和步兵营研究'
-                : level === 2 ? '升至 Lv.3 · 开放坦克营研究' : '升至 Lv.4 · 开放飞机营研究';
-            case 'armor': return `最大生命 ${this.maxHp}  →  ${this.maxHp + steps * armorStep}`;
-            case 'repair': return `${this.repair.toFixed(1)}  →  ${(this.repair + steps * repairStep).toFixed(1)} 生命 / 秒`;
-            case 'damage': return `${this.infantryDamage}%  →  ${this.infantryDamage + steps * damageStep}%`;
-            case 'rate': return `${this.infantrySpeed}%  →  ${this.infantrySpeed + steps * speedStep}%`;
-            case 'waveOre': return `每回合额外金矿 +${level * waveSupplyStep}  →  +${(level + steps) * waveSupplyStep}`;
-            case 'waveOil': return `每回合额外石油 +${level * waveSupplyStep}  →  +${(level + steps) * waveSupplyStep}`;
-            case 'oilUnlock': return '基地升至 Lv.2 时自动解锁石油';
+            case 'base': return '';
+            case 'armor': return String(this.maxHp);
+            case 'repair': return this.repair.toFixed(1) + '/s';
+            case 'damage': return `${this.infantryDamage}%`;
+            case 'rate': return `${this.infantrySpeed}%`;
+            case 'waveOre': case 'waveOil': return String(level * waveSupplyStep);
+            case 'oilUnlock': return '开放石油收入、石油工人和每波石油研究';
             case 'barracks': return '开放步兵攻击力、攻速与科技研究';
             case 'infantryTech': return '解锁步兵 4';
             case 'tankCamp': return '开放坦克招募与研究';
-            case 'tankDamage': return `${this.tankDamage}%  →  ${this.tankDamage + steps * tankDamageStep}%`;
-            case 'tankRate': return `${this.tankSpeed}%  →  ${this.tankSpeed + steps * tankSpeedStep}%`;
+            case 'tankDamage': return `${this.tankDamage}%`;
+            case 'tankRate': return `${this.tankSpeed}%`;
             case 'tankTech': return '解锁坦克 3';
             case 'airCamp': return '开放飞机招募与研究';
-            case 'airDamage': return `${this.airDamage}%  →  ${this.airDamage + steps * airDamageStep}%`;
-            case 'airRate': return `${this.airSpeed}%  →  ${this.airSpeed + steps * airSpeedStep}%`;
+            case 'airDamage': return `${this.airDamage}%`;
+            case 'airRate': return `${this.airSpeed}%`;
             case 'airTech': return '解锁飞机 3';
             case 'infantryTraining': case 'tankTraining': case 'airTraining':
                 return '兵种等级上限升至 30 级';
@@ -493,16 +501,25 @@ export class Defense {
         if (key === 'infantryTech' || key === 'tankTech' || key === 'airTech') {
             return this.levels[techCamp[key]] >= 2 || (this.inBattle && this.levels[key] > 0);
         }
-        return key === 'base' ? this.levels.base >= maxBaseLevel : researchOnce.includes(key) && this.levels[key] > 0;
+        if (key === 'base') return this.inBattle ? this.battleBaseUpgradeCost === undefined : this.levels.base >= maxBaseLevel;
+        if (key === 'barracks' || key === 'tankCamp' || key === 'airCamp') return this.levels[key] > 0;
+        return researchOnce.includes(key) && this.levels[key] > 0;
     }
 
     get researchOptions(): Research[] {
-        const keys: Research[] = ['armor', 'repair', 'waveOre'];
+        const keys: Research[] = [];
+        if (this.inBattle) {
+            keys.push('base');
+            for (const [key, level] of battleUnlocks) {
+                if (this.levels.base >= level) keys.push(key);
+            }
+        }
+        keys.push('armor', 'repair', 'waveOre');
         if (this.oilUnlocked) keys.push('waveOil');
         if (this.barracksUnlocked) keys.push('damage', 'rate');
         if (this.tankCampUnlocked) keys.push('tankDamage', 'tankRate');
         if (this.airCampUnlocked) keys.push('airDamage', 'airRate');
-        if (this.inBattle && this.levels.base >= 2) keys.push(...unitTechs);
+        if (this.inBattle) keys.push(...unitTechs.filter(key => this.levels[techCamp[key]] > 0));
         return keys.filter(key => !this.researchComplete(key));
     }
 
@@ -529,16 +546,37 @@ export class Defense {
         return this.unitOptions.filter(key => !this.gate(key) && (this.oilUnlocked || upgrades[key].cost.oil === 0));
     }
 
-    applyPermanentUpgrades(profile: Defense) {
+    applyPermanentUpgrades(profile: Defense, accessories: readonly (AccessoryKey | null)[] = [], levels: AccessoryLevels = {}) {
+        const starting = !this.inBattle;
         this.inBattle = true;
         for (const key of levelKeys) {
             if (!isSoldierKind(key) && key !== 'capacity' && key !== 'miner' && key !== 'driller') {
                 this.levels[key] = profile.levels[key];
             }
         }
+        for (const key of supportBuildings) this.levels[key] = profile.levels[key];
+        this.levels.oilUnlock = Number(profile.oilUnlocked);
         for (const tech of unitTechs) this.levels[tech] = 0;
         this.unitUpgrades = { ...profile.unitUpgrades };
+        if (starting) {
+            this.accessories = new BattleAccessories(this, this.random, accessories, levels,
+                (ore, oil) => this.addIncome(ore, oil), () => this.upgradeRandomResearch());
+            const { goldMine, oilRefinery } = this.levels;
+            this.ore += goldMine >= 1 ? 100 : 0;
+            this.oil = initialOil + (oilRefinery >= 1 ? 100 : 0);
+            this.bonusWorkers.miner = Number(goldMine >= 2);
+            this.bonusWorkers.driller = Number(oilRefinery >= 2);
+        }
         this.hp = this.maxHp;
+    }
+
+    private upgradeRandomResearch() {
+        const options = this.researchOptions.filter(key => repeatableResearch.includes(key) && !this.gate(key));
+        const key = options[Math.floor(this.random() * options.length)];
+        if (!key) return;
+        this.levels[key]++;
+        if (key === 'armor') this.hp += armorStep;
+        return upgrades[key].title;
     }
 
     private levelCost(level: number) {
@@ -640,12 +678,19 @@ export class Defense {
     }
 
     gate(key: Upgrade): string {
-        if (key === 'oilUnlock') return this.oilUnlocked ? '石油已解锁' : '基地升至 Lv.2 自动解锁石油';
-        if (key === 'base' || key === 'barracks' || key === 'tankCamp' || key === 'airCamp') return '请在建筑页升级';
+        if (key === 'base' && this.inBattle) return this.researchComplete(key) ? '已达到战斗升级上限' : '';
+        const unlock = battleUnlocks.find(([research]) => research === key);
+        if (unlock) {
+            if (this.researchComplete(key)) return '已解锁';
+            if (!this.inBattle) return '请在建筑页升级';
+            return this.levels.base < unlock[1] ? '需要基地 Lv.' + unlock[1] : '';
+        }
+        if (key === 'base') return '请在建筑页升级';
         if (key === 'infantryTech' || key === 'tankTech' || key === 'airTech') {
             if (this.researchComplete(key)) return '兵种科技已激活';
             if (!this.inBattle) return '对应营地升至 Lv.2 自动激活';
-            return this.levels.base < 2 ? '需要基地 Lv.2' : '';
+            const camp = techCamp[key];
+            return this.levels[camp] === 0 ? '需要解锁' + buildings[camp].name : '';
         }
         if (this.researchComplete(key)) return '已研究';
         if (unavailable.includes(key)) return '当前版本未开放';
@@ -656,7 +701,7 @@ export class Defense {
             if (key === second && level < 4) return '需要对应营地 Lv.4';
             if (key === second && this.levels[first] === 0) return '需要先完成第 1 项科技';
         }
-        if ((key === 'waveOil' || key === 'driller') && !this.oilUnlocked) return '需要基地 Lv.2';
+        if ((key === 'waveOil' || key === 'driller') && !this.oilUnlocked) return '需要解锁石油';
         if (['damage', 'rate'].includes(key) && !this.barracksUnlocked) return '需要解锁步兵营';
         if (key === 'flamer' && (!this.barracksUnlocked || this.infantryDamage < 120)) return '步兵攻击力达到 120% 解锁';
         if (key === 'heavy' && (!this.barracksUnlocked || this.infantrySpeed < 125)) return '步兵攻速达到 125% 解锁';
@@ -679,7 +724,7 @@ export class Defense {
     }
 
     cost(key: Upgrade, quantity: ResearchQuantity = 1): Cost {
-        if (this.freePurchases.has(key)) return { ore: 0, oil: 0 };
+        if (key !== 'base' && this.freePurchases.has(key)) return { ore: 0, oil: 0 };
         const first = this.normalCost(key);
         const steps = this.researchSteps(key, quantity);
         if (steps === 1) return first;
@@ -698,14 +743,17 @@ export class Defense {
     }
 
     private normalCost(key: Upgrade, offset = 0): Cost {
+        if (key === 'base') return { ore: this.battleBaseUpgradeCost ?? 0, oil: 0 };
         const { cost, growth = 1, increase } = upgrades[key];
-        const copies = isSoldierKind(key) ? this.squad.filter(soldier => soldier.kind === key && soldier.copied).length : 0;
-        const level = Math.max(0, this.levels[key] - copies - (key === 'rifle' ? initialLevels.rifle : 0)) + offset;
-        if (key === 'base' && level === 2) return { ore: 158, oil: 0 };
-        if (key === 'base' && level === 3) return { ore: 250, oil: 0 };
-        if (increase) return { ore: cost.ore + increase.ore * level, oil: cost.oil + increase.oil * level };
+        const soldier = isSoldierKind(key);
+        const copies = soldier ? this.squad.filter(unit => unit.kind === key && unit.copied).length : 0;
+        const startingRifles = key === 'rifle' ? initialLevels.rifle : 0;
+        const level = Math.max(0, this.levels[key] - copies - startingRifles) + offset;
         const scale = growth ** level;
-        return { ore: Math.round(cost.ore * scale), oil: Math.round(cost.oil * scale) };
+        const ore = increase ? cost.ore + increase.ore * level : Math.round(cost.ore * scale);
+        const oil = increase ? cost.oil + increase.oil * level : Math.round(cost.oil * scale);
+        if (!this.inBattle && !soldier) return { ore: ore + oil, oil: 0 };
+        return { ore, oil };
     }
 
     blockage(key: Upgrade, quantity: ResearchQuantity = 1): string {
@@ -730,7 +778,7 @@ export class Defense {
         if (blockage) return blockage;
         const { ore, oil } = this.cost(key, steps);
         const troop = isSoldierKind(key);
-        const free = this.freePurchases.delete(key);
+        const free = this.freePurchases.delete(key) && key !== 'base';
         if (free) this.purchaseBonus = '本次免费';
         this.ore -= ore;
         this.oil -= oil;
@@ -750,7 +798,7 @@ export class Defense {
                 this.freePurchases.add(key);
                 this.purchaseBonus = free ? '本次免费，该兵种下次也免费' : '该兵种下次免费';
             }
-        } else if (key !== 'capacity' && key !== 'miner' && key !== 'driller'
+        } else if (key !== 'base' && key !== 'capacity' && key !== 'miner' && key !== 'driller'
             && this.waveEvent === 'freeResearch' && !this.researchComplete(key) && this.random() < eventChance) {
             this.freePurchases.add(key);
             this.purchaseBonus = free ? '本次免费，该研究下次也免费' : '该研究下次免费';
@@ -762,6 +810,10 @@ export class Defense {
         if (key === 'driller') this.advanceObjective('hireDriller');
         this.unlockAdReward();
         return '';
+    }
+
+    createMirror(unit: Soldier, postAngle: number): Soldier {
+        return { ...unit, ...stationPoint(postAngle), postAngle, facing: postAngle, populationExempt: true };
     }
 
     private enlist(kind: SoldierKind, populationExempt: boolean, hasCopy: boolean) {
@@ -790,6 +842,7 @@ export class Defense {
 
     step(dt: number, halfWidth: number, north: number, south: number) {
         if (this.finished) return;
+        if (this.roundRemaining === 0) this.startWave();
         this.time += dt;
         this.tickObjective(dt);
         this.addIncome(this.oreRate * dt, this.oilRate * dt);
@@ -797,35 +850,40 @@ export class Defense {
         for (const effect of this.effects) effect.time -= dt;
         this.effects = this.effects.filter(effect => effect.time > 0 && effect.type !== 'flame');
 
-        const wasFighting = !this.preparing;
+        this.spawnDueEnemies(halfWidth, north, south);
         this.timer -= dt;
-        if (this.preparing && this.timer <= 0) {
-            this.wavePlan = this.forecast;
-            this.wave++;
-            this.spawnedExtras = 0;
-            this.remaining = this.wavePlan.count;
-            this.dispatches = 0;
-        }
-        if (this.remaining > 0 && this.timer <= 0) {
-            const plan = this.forecast;
-            const batch = Math.min(plan.pack, this.remaining);
-            for (let i = 0; i < batch; i++) this.spawn(halfWidth, north, south, plan, i);
-            this.remaining -= batch;
-            this.timer = plan.gap;
-        }
         this.combat.step(dt);
+        const gear = this.accessories;
+        gear.step(dt, halfWidth, north, south);
+        const entryHalfWidth = Math.max(0, halfWidth - enemyEntryInset);
+        const entryNorth = Math.max(0, north - enemyEntryInset);
+        const entrySouth = Math.max(0, south - enemyEntryInset);
         for (const enemy of this.enemies) {
             if (enemy.hp <= 0) continue;
+            const equipmentSpeed = gear.movement(enemy, dt);
             const distance = Math.hypot(enemy.x, enemy.y);
             const frenzy = enemy.boss === 'reaper' && enemy.hp <= enemy.maxHp / 2;
-            const speed = enemy.speed * (frenzy ? 2 : 1) * this.combat.movementMultiplier(enemy, dt);
+            const speed = enemy.speed * (frenzy ? 2 : 1) * this.combat.movementMultiplier(enemy, dt) * equipmentSpeed;
             const advance = Math.min(Math.max(0, distance - 30), speed * dt);
+            const factor = distance > 0 ? 1 - advance / distance : 1;
+            const next = { x: enemy.x * factor, y: enemy.y * factor };
+            const barrier = gear.slots.length ? gear.barrierAt(enemy, next) : undefined;
+            if (barrier) {
+                if (this.barrierTargets.get(enemy) !== barrier) enemy.attackElapsed = 0;
+                this.barrierTargets.set(enemy, barrier);
+                if (!gear.stunned(enemy)) barrier.hp = Math.max(0, barrier.hp - this.contactDamage(enemy, dt));
+                continue;
+            }
+            if (this.barrierTargets.delete(enemy)) enemy.attackElapsed = 0;
             if (advance > 0) {
                 enemy.x -= enemy.x / distance * advance;
                 enemy.y -= enemy.y / distance * advance;
             }
+            if (enemy.entering && Math.abs(enemy.x) <= entryHalfWidth && enemy.y >= -entryNorth && enemy.y <= entrySouth) {
+                enemy.entering = false;
+            }
             const timeToContact = distance <= 31 ? 0 : (distance - 31) / speed;
-            if (timeToContact < dt) {
+            if (timeToContact < dt && !gear.stunned(enemy)) {
                 const before = this.hp;
                 this.attackBase(enemy, dt - timeToContact);
                 this.damageTaken += before - this.hp;
@@ -833,52 +891,98 @@ export class Defense {
         }
         // A delayed hit can score a kill in the same tick as the final attack on the base.
         // Settle those kills below, without allowing defeated troops to return fire.
-        for (const soldier of this.squad) {
+        const combatants = gear.mirrors.length ? [...this.squad, ...gear.mirrors] : this.squad;
+        for (const soldier of combatants) {
             if (this.lost) break;
             const rank = this.unitSkillRank(soldier.kind);
             this.combat.prepare(soldier, rank, dt);
             this.act(soldier, dt, rank);
             if (soldier.kind === 'carrier' && rank) {
-                this.combat.wings(soldier, rank, this.attackRange(troops.carrier), this.unitPower('carrier'), dt);
+                this.combat.wings(soldier, rank, this.attackRange(troops.carrier),
+                    this.unitPower('carrier') * gear.damage, dt, gear.speed(soldier));
             }
             this.combat.resolveDeaths();
         }
-        let hatch: Enemy | undefined;
+        const hatch: Enemy[] = [];
         this.enemies = this.enemies.filter(enemy => {
             if (enemy.hp > 0) return true;
             this.kills++;
             if (enemy.boss) {
                 this.bossesDefeated++;
-                if (enemy.boss === 'brood') hatch = enemy;
+                if (enemy.boss === 'brood') hatch.push(enemy);
             }
-            this.addIncome(enemy.boss ? 100 + this.wave : enemy.kind === 'brute' ? 12 : 4, 0);
+            this.rewardKill(enemy.boss ? 100 + (enemy.wave ?? this.wave) : enemy.kind === 'brute' ? 12 : 4);
             this.advanceObjective('kills');
             this.effects.push({ type: 'burst', x: enemy.x, y: enemy.y, toX: 0, toY: 0, time: 0.32 });
             return false;
         });
-        if (hatch) this.split(hatch);
-        if (wasFighting && !this.lost && this.preparing) this.completeWave();
+        for (const parent of hatch) this.split(parent);
+        if (this.lost) return;
+        this.roundRemaining = Math.max(0, this.roundRemaining - dt);
+        if (this.roundRemaining > 1e-8) return;
+        this.roundRemaining = 0;
+        if (this.wave > 0) this.completeWave();
+        if (!this.won) this.startWave();
+    }
+
+    private startWave() {
+        this.wave++;
+        this.roundRemaining = waveSeconds;
+        this.wavePlan = planWave(this.wave, this.canFieldAntiAir, this.waveEvent === 'enemyCount');
+        this.remaining = this.wavePlan.count;
+        this.timer = 0;
+        this.dispatches = this.spawnedExtras = 0;
+    }
+
+    private spawnDueEnemies(halfWidth: number, north: number, south: number) {
+        while (this.remaining > 0 && this.timer <= 1e-8) {
+            const plan = this.forecast;
+            const batch = Math.min(plan.pack, this.remaining);
+            for (let i = 0; i < batch; i++) this.spawn(halfWidth, north, south, plan, i);
+            this.remaining -= batch;
+            this.timer += plan.gap;
+        }
     }
 
     private completeWave() {
         const supply = this.waveSupply(this.wave);
-        this.addIncome(supply.ore, supply.oil);
-        if (this.wave % eventInterval === 0) this.waveEvent = this.rollWaveEvent();
-        this.timer = this.won ? 0 : this.forecast.prep;
+        const { goldMine, oilRefinery } = this.levels;
+        const ore = goldMine >= 3 && this.random() < 0.05 ? 1000 : 0;
+        const oil = oilRefinery >= 3 && this.random() < 0.05 ? 1000 : 0;
+        this.addIncome(supply.ore + ore, supply.oil + oil);
+        if (goldMine >= 4 && this.random() < 0.05) this.bonusWorkers.miner++;
+        if (oilRefinery >= 4 && this.random() < 0.05) this.bonusWorkers.driller++;
+        if (this.wave % eventInterval === 0) {
+            this.waveEvent = this.rollWaveEvent();
+            if (this.ticketRandom() < 0.5) this.accessoryTickets++;
+        }
         this.unlockAdReward();
     }
 
-    private attackBase(enemy: Enemy, contactTime: number) {
-        if (this.openingWave) {
+    private rewardKill(baseOre: number) {
+        const level = this.levels.bountyCenter;
+        const oreBonus = level >= 3 && this.random() < 0.1 ? 10 : 0;
+        const oilBonus = level >= 4 && this.random() < 0.1 ? 10 : 0;
+        const both = level >= 5 && this.random() < 0.2 ? 10 : 0;
+        this.addIncome(baseOre + Number(level >= 1) + oreBonus + both, Number(level >= 2) + oilBonus + both);
+    }
+
+    private contactDamage(enemy: Enemy, contactTime: number) {
+        const wave = enemy.wave ?? this.wave;
+        if (wave >= 1 && wave <= openingWaves.through) {
             const elapsed = (enemy.attackElapsed ?? 0) + contactTime;
             const attacks = Math.floor((elapsed + 1e-9) / openingWaves.attackInterval);
             enemy.attackElapsed = Math.max(0, elapsed - attacks * openingWaves.attackInterval);
-            if (attacks === 0) return;
-            this.hp = Math.max(0, this.hp - attacks * enemy.damage);
-        } else {
-            this.hp = Math.max(0, this.hp - enemy.damage * contactTime);
-            if (this.random() >= contactTime * 2) return;
+            return attacks * enemy.damage;
         }
+        return enemy.damage * contactTime;
+    }
+
+    private attackBase(enemy: Enemy, contactTime: number) {
+        const damage = this.contactDamage(enemy, contactTime);
+        this.hp = Math.max(0, this.hp - this.accessories.absorb(damage, enemy));
+        const wave = enemy.wave ?? this.wave;
+        if (!damage || (wave > openingWaves.through || wave < 1) && this.random() >= contactTime * 2) return;
         this.effects.push({ type: 'strike', x: enemy.x, y: enemy.y, toX: 0, toY: 0, time: 0.16 });
     }
 
@@ -887,7 +991,7 @@ export class Defense {
         const { kind, speed, hp: baseHp, damage: baseDamage, boss, airborne } = enemyAt(plan, index);
         const clustered = plan.formation === 'swarm';
         const anchor = clustered ? Math.floor(index / plan.pack) : index;
-        const angle = (anchor * 2.399963 + this.wave * 1.14 +
+        const angle = (anchor * 2.399963 + plan.wave * 1.14 +
             (clustered ? slot * 0.095 + this.random() * 0.04 : this.random() * 0.62)) % FULL_TURN;
         const vx = Math.cos(angle);
         const vy = Math.sin(angle);
@@ -898,7 +1002,7 @@ export class Defense {
         this.enemies.push({
             id: this.nextId++, kind, x: vx * distance, y: vy * distance, hp, maxHp: hp, hit: 0,
             speed: speed * (this.waveEvent === 'enemySpeed' ? eventBoost : 1),
-            damage, enlarged, airborne, boss,
+            damage, enlarged, airborne, boss, entering: true, wave: plan.wave,
         });
     }
 
@@ -909,9 +1013,9 @@ export class Defense {
             const offset = angle + (i - (broodSize - 1) / 2) * 0.8;
             this.enemies.push({ id: this.nextId++, kind: 'crawler', hatchling: true,
                 x: parent.x + Math.cos(offset) * 20, y: parent.y + Math.sin(offset) * 20,
-                hp, maxHp: hp, hit: 0, speed: 58, damage: parent.damage / 5 });
+                hp, maxHp: hp, hit: 0, speed: 58, damage: parent.damage / 5, wave: parent.wave ?? this.wave });
         }
-        this.spawnedExtras += broodSize;
+        if ((parent.wave ?? this.wave) === this.wave) this.spawnedExtras += broodSize;
     }
 
     private act(soldier: Soldier, dt: number, rank: SkillRank) {
@@ -919,8 +1023,11 @@ export class Defense {
         const range = this.attackRange(troop);
         const alert = Math.max(troop.alert, range);
         const speed = this.movementSpeed(troop);
-        const previousCooldown = soldier.cooldown;
+        const gear = this.accessories;
+        const attackSpeed = gear.speed(soldier);
+        const previousCooldown = soldier.cooldown / attackSpeed;
         soldier.cooldown = previousCooldown > dt + 1e-8 ? previousCooldown - dt : 0;
+        soldier.cooldown *= attackSpeed;
         let personal: Enemy | undefined;
         let support: Enemy | undefined;
         let personalDistance = Number.POSITIVE_INFINITY;
@@ -959,13 +1066,13 @@ export class Defense {
             soldier.y += dy / distance * travel;
         }
         if (travel < approach || soldier.cooldown > 0) return;
-        const power = this.unitPower(soldier.kind);
+        const power = this.unitPower(soldier.kind) * gear.damage;
         const rate = this.branchSpeedPercent(troop.branch) / 100;
         if (soldier.kind === 'elite') {
             const firingTime = dt - Math.max(approach / speed, previousCooldown);
             const halfAngle = rank ? radians(skillTuning.elite.cone / 2) : flameHalfAngle;
             if (firingTime > 0) {
-                this.combat.burn(soldier, range, halfAngle, power * rate * firingTime / troop.reload, rank, firingTime);
+                this.combat.burn(soldier, range, halfAngle, power * rate * attackSpeed * firingTime / troop.reload, rank, firingTime);
             }
             return;
         }
@@ -973,7 +1080,7 @@ export class Defense {
         // Preserve fractional reload time at 1×, 2× and 3×. Time spent idle or approaching
         // a target cannot be banked for faster attacks.
         const overrun = previousCooldown > 0 ? Math.max(0, dt - Math.max(previousCooldown, approach / speed)) : 0;
-        soldier.cooldown = Math.max(0, troop.reload * interval / rate - overrun);
+        soldier.cooldown = Math.max(0, troop.reload * interval / rate - overrun * attackSpeed);
     }
 
     private returnToStation(soldier: Soldier, movement: number) {
@@ -1005,8 +1112,11 @@ export class Defense {
     serialize(): string {
         const { levels, ore, oil, hp, wave, kills, time, remaining, timer, enemies, squad, claimedObjectives, mission,
             waveEvent, freePurchases } = this;
-        const state: Save = { version: 11, levels, ore, oil, hp, wave, kills, time, remaining, timer, enemies, squad,
-            claimedObjectives, mission, waveEvent, freePurchases: [...freePurchases], adRewardProgress: this.adRewardProgress };
+        const state: Save = { version: 11, levels, ore, hp, wave, kills, time, remaining, timer, enemies, squad,
+            ...(this.inBattle ? { oil } : {}),
+            claimedObjectives, mission, waveEvent, freePurchases: [...freePurchases], adRewardProgress: this.adRewardProgress,
+            inBattle: this.inBattle, bonusWorkers: this.bonusWorkers,
+            roundRemaining: this.roundRemaining, waveFlyers: this.wavePlan?.flyers };
         return JSON.stringify(state);
     }
 
@@ -1020,12 +1130,14 @@ export class Defense {
         }
         const valid = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
         const count = (value: unknown): value is number => valid(value) && Number.isInteger(value) && value >= 0;
+        const inBattle = state?.inBattle ?? this.inBattle;
+        const oil = inBattle ? state?.oil : 0;
         const savedLevelKeys = [legacyKeys, legacyKeys, version3Keys, version4Keys, version5Keys,
             version9Keys, version9Keys, version9Keys, version9Keys, version11Keys, version11Keys];
         if (!state?.version || !savedLevelKeys[state.version - 1] || !state.levels
             || !savedLevelKeys[state.version - 1]
                 .every(key => count(state.levels?.[key]))
-            || !valid(state.ore) || state.ore < 0 || !valid(state.oil) || state.oil < 0
+            || !valid(state.ore) || state.ore < 0 || !valid(oil) || oil < 0
             || !valid(state.hp) || state.hp < 0 || !count(state.wave) || !count(state.kills)
             || !valid(state.time) || state.time < 0 || !count(state.remaining) || !valid(state.timer)
             || !Array.isArray(state.enemies) || !state.enemies.every(enemy => enemy
@@ -1037,7 +1149,14 @@ export class Defense {
                 && [enemy.x, enemy.y, enemy.hp, enemy.maxHp, enemy.speed, enemy.damage, enemy.hit].every(valid)
                 && enemy.hp > 0 && enemy.maxHp >= enemy.hp && enemy.speed > 0 && enemy.damage > 0)) return;
         const levels = { ...initialLevels, ...state.levels };
+        if (state.roundRemaining !== undefined && (!valid(state.roundRemaining)
+            || state.roundRemaining < 0 || state.roundRemaining > (state.wave === 0 ? openingSeconds : waveSeconds))) return;
+        if (state.waveFlyers !== undefined && typeof state.waveFlyers !== 'boolean') return;
         if (campResearch.some(key => !count(levels[key]))) return;
+        if (supportBuildings.some(key => !count(levels[key]) || levels[key] > buildings[key].costs.length)) return;
+        if (state.inBattle !== undefined && typeof state.inBattle !== 'boolean') return;
+        const bonusWorkers = state.bonusWorkers ?? { miner: 0, driller: 0 };
+        if (!count(bonusWorkers.miner) || !count(bonusWorkers.driller)) return;
         const claimed = state.version >= 4 ? state.claimedObjectives : 0;
         if (!count(claimed) || (state.version < 9 && claimed > 0 && objectiveTarget(claimed - 1) > state.kills)) return;
         const mission = state.mission;
@@ -1046,7 +1165,7 @@ export class Defense {
             || mission.progress > mission.goal || !valid(mission.cooldown) || mission.cooldown < 0
             || mission.cooldown > objectiveCooldown
             || (mission.cooldown > 0 && (mission.progress !== mission.goal || claimed === 0))
-            || (objectiveTypes[mission.kind].oil && levels.base < 2))) return;
+            || (objectiveTypes[mission.kind].oil && levels.base < 2 && !levels.oilUnlock))) return;
         const savedEvent = state.waveEvent;
         if (state.version >= 11 && (!savedEvent || !waveEventKinds.includes(savedEvent))) return;
         const freePurchases = state.freePurchases;
@@ -1075,10 +1194,12 @@ export class Defense {
             && soldier.postAngle >= 0 && soldier.postAngle < FULL_TURN && soldier.cooldown >= 0)
             || !soldierKinds.every(kind => squad.filter(soldier => soldier.kind === kind).length === levels[kind])) return;
         this.levels = { ...levels };
+        this.inBattle = inBattle;
+        this.bonusWorkers = { ...bonusWorkers };
         this.squad = squad;
         this.claimedObjectives = claimed;
         this.ore = state.ore;
-        this.oil = state.oil;
+        this.oil = oil;
         const migratedHp = state.version < 7 ? state.hp / (300 + levels.armor * 100) * this.maxHp : state.hp;
         this.hp = Math.min(migratedHp, this.maxHp);
         this.wave = state.wave;
@@ -1087,15 +1208,19 @@ export class Defense {
         this.remaining = state.remaining;
         this.timer = state.timer;
         this.enemies = state.enemies;
+        const legacyQuiet = this.remaining === 0 && this.enemies.length === 0;
+        this.roundRemaining = state.roundRemaining ?? (this.wave === 0 ? openingSeconds : legacyQuiet ? 0 : waveSeconds);
         this.waveEvent = state.version >= 11 && savedEvent ? savedEvent
-            : this.preparing && this.wave % eventInterval === 0 ? this.rollWaveEvent() : 'none';
+            : legacyQuiet && this.wave % eventInterval === 0 ? this.rollWaveEvent() : 'none';
         this.freePurchases = new Set(freePurchases);
         this.purchaseBonus = '';
         this.adRewardProgress = adProgress ? { ...adProgress }
             : { next: state.adRewards?.populationClaimed === true ? 2 : state.adRewards?.openingClaimed === true ? 1 : 0,
                 unlocked: false };
         this.mission = state.version >= 9 && mission ? { ...mission } : this.rollObjective();
-        if (state.version < 8 && this.openingWave && !this.preparing) {
+        this.wavePlan = this.wave > 0
+            ? planWave(this.wave, state.waveFlyers ?? this.canFieldAntiAir, this.waveEvent === 'enemyCount') : undefined;
+        if (state.version < 8 && this.openingWave && !legacyQuiet) {
             const spawned = 6 + this.wave * 3 - this.remaining;
             this.remaining = Math.max(0, this.waveSize - spawned);
             for (const enemy of this.enemies) {
@@ -1103,14 +1228,16 @@ export class Defense {
                 enemy.maxHp = openingWaves.hp;
                 enemy.damage = openingWaves.damage;
             }
-            if (this.preparing && !this.lost) this.completeWave();
+            if (this.remaining === 0 && this.enemies.length === 0 && !this.lost) {
+                this.roundRemaining = 0;
+                this.completeWave();
+            }
         } else if (state.version < 7) {
             for (const enemy of this.enemies) enemy.damage *= enemyDamageScale;
         }
         this.nextId = this.enemies.reduce((id, enemy) => Math.max(id, enemy.id + 1), 1);
-        this.previewPlan = this.wavePlan = undefined;
         this.spawnedExtras = this.bossesDefeated = this.damageTaken = 0;
-        this.dispatches = Math.max(0, this.waveSize - this.remaining);
+        this.dispatches = Math.max(0, (this.wavePlan?.count ?? 0) - this.remaining);
         this.pendingTime = 0;
         this.effects = [];
         this.combat = new UnitCombat(this, rangeUnit);

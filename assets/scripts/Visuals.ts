@@ -3,7 +3,7 @@ import {
     SpriteFrame, Texture2D, UITransform, Vec2, resources,
 } from 'cc';
 import type { UnitKey } from './SpriteSheet';
-import { abilityFrames, commandFrames, invasionFrames, launchFrames, textures, unitFrames } from './SpriteSheet';
+import { abilityFrames, commandFrames, invasionFrames, launchFrames, sentinelFrames, textures, unitFrames, waveEventFrames, workshopFrames } from './SpriteSheet';
 
 export const INK = '#f6f8ff';
 export const MUTED = '#b2c6dd';
@@ -25,8 +25,9 @@ export function color(hex: string) {
 
 const banners = ['armory', 'sortie', 'cargo', 'missions'] as const;
 type Gauge = 'health' | 'wave' | 'progress';
-export type ArtKey = keyof typeof commandFrames | keyof typeof abilityFrames | keyof typeof invasionFrames | UnitKey | typeof banners[number]
-    | 'frontier' | 'hangar' | 'basin' | 'shade' | 'danger' | `${Gauge}Fill`;
+export type ArtKey = keyof typeof commandFrames | keyof typeof abilityFrames | keyof typeof invasionFrames | keyof typeof waveEventFrames
+    | keyof typeof sentinelFrames | keyof typeof workshopFrames | UnitKey | typeof banners[number]
+    | 'frontier' | 'hangar' | 'basin' | 'diamond' | 'shade' | 'danger' | `${Gauge}Fill`;
 const borders = {
     // Left & right, top & bottom, and the display scale of the protected corners.
     frame: [54, 42, 0.48], card: [17, 16, 0.55], slot: [14, 13, 0.5],
@@ -41,17 +42,20 @@ export type Plate = keyof typeof borders;
 
 export const statValue = (value: number) => Number(value.toFixed(2)).toString();
 
+const amountSuffixes = ['k', 'M', 'B', 'T'];
+
 export function amount(value: number) {
-    if (value < 1_000_000) return String(Math.floor(value));
-    if (value < 100_000_000) return Math.floor(value / 1000) / 10 + '万';
-    if (value >= 1e12) return value.toExponential(2).replace('e+', 'e');
-    return Math.floor(value / 10_000_000) / 10 + '亿';
+    if (Math.abs(value) <= 1000) return String(Math.floor(value));
+    let scaled = Math.abs(value) / 1000;
+    for (const suffix of amountSuffixes) {
+        const rounded = Math.round(scaled * 10) / 10;
+        if (rounded < 1000) return (value < 0 ? '-' : '') + rounded.toFixed(1) + suffix;
+        scaled /= 1000;
+    }
+    return value.toExponential(1).replace('e+', 'e');
 }
 
-// Keep per-second income visible even with the test stockpile of 100,000.
-export function inventory(value: number) {
-    return amount(value).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
-}
+export const inventory = amount;
 
 export function nodeAt(parent: Node, name: string, x: number, y: number, w: number, h: number, ax = 0, ay = 1) {
     const node = new Node(name);
@@ -111,6 +115,21 @@ export function button(parent: Node, name: string, x: number, y: number, w: numb
         action();
     });
     return hit;
+}
+
+type Bounds = readonly [x: number, y: number, width: number, height: number];
+
+export function dismissOutside(parent: Node, [x, y, w, h]: Bounds, [px, py, pw, ph]: Bounds, dismiss: () => void) {
+    const right = px + pw, bottom = py + ph;
+    const areas: Bounds[] = [
+        [x, y, w, py - y],
+        [x, bottom, w, y + h - bottom],
+        [x, py, px - x, ph],
+        [right, py, x + w - right, ph],
+    ];
+    for (const [left, top, width, height] of areas) {
+        if (width > 0 && height > 0) button(parent, '点击外侧关闭', left, top, width, height, dismiss);
+    }
 }
 
 export function setFill(sprite: Sprite, progress: number) {
@@ -191,7 +210,7 @@ export class Visuals {
 
     private constructor(private readonly sheets: Texture2D[]) {
         for (const texture of sheets) texture.addRef();
-        const [army, command, frontier, basin, hangar, dispatches, abilities, invasion] = sheets;
+        const [army, command, frontier, basin, hangar, dispatches, abilities, invasion, diamond, events, sentinels, workshop] = sheets;
         const register = (key: ArtKey, texture: Texture2D, x = 0, y = 0, w = texture.width, h = texture.height) => {
             const frame = cutFrame(texture, x, y, w, h);
             if (key in borders) {
@@ -217,6 +236,12 @@ export class Visuals {
             const [x, y, w, h] = invasionFrames[key];
             register(key, invasion, x, y, w, h);
         }
+        for (const key of Object.keys(waveEventFrames) as (keyof typeof waveEventFrames)[]) {
+            register(key, events, ...waveEventFrames[key]);
+        }
+        for (const key of Object.keys(sentinelFrames) as (keyof typeof sentinelFrames)[]) {
+            register(key, sentinels, ...sentinelFrames[key]);
+        }
         // Only clip the colored interior. The track keeps its steel end caps at every fill level.
         for (const key of ['health', 'wave', 'progress'] as const) {
             const [x, y, w, h] = commandFrames[key];
@@ -230,6 +255,9 @@ export class Visuals {
         register('frontier', frontier);
         register('basin', basin);
         register('hangar', hangar);
+        register('diamond', diamond);
+        register('fabricator', workshop, ...workshopFrames.fabricator);
+        register('chip', workshop, ...workshopFrames.chip);
         const height = dispatches.height / banners.length;
         banners.forEach((key, i) => register(key, dispatches, 0, i * height + 2, dispatches.width, height - 4));
     }
@@ -296,10 +324,16 @@ export class Visuals {
         return fill;
     }
 
-    overlay(parent: Node, name: string, w: number, h: number) {
+    overlay(parent: Node, name: string, w: number, h: number, panel: Bounds, dismiss?: () => void) {
         const root = nodeAt(parent, name, 0, 0, w, h);
         root.addComponent(BlockInputEvents);
         this.picture(root, 'shade', -80, -160, w + 160, h + 320, '#555a83d9');
+        if (dismiss) dismissOutside(root, [-80, -160, w + 160, h + 320], panel, () => {
+            root.active = false;
+            root.destroy();
+            dismiss();
+        });
+        this.panel(root, 'frame', ...panel);
         return root;
     }
 

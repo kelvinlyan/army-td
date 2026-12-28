@@ -1,34 +1,41 @@
 import {
     _decorator, Component, Game, Label, Node, ResolutionPolicy, ScrollView, Texture2D, game, screen, sys, view,
 } from 'cc';
+import { AccessoryCollection, accessoryTicketPrice } from './AccessoryCollection';
+import { accessoryPanel } from './AccessoryPanel';
 import { BattleScreen } from './BattleScreen';
-import { Building, buildings, buildingKeys, buildingUpgrade, openedCamps } from './Buildings';
+import { Building, buildings, buildingKeys, buildingUpgrade, camps, offlineProduction, openedCamps, supportEffects } from './Buildings';
 import { Feedback } from './Feedback';
-import { settings, guide } from './FieldGuide';
 import { achievementPanel, dailyPanel } from './DailyTasks';
 import { passCursor, passPanel } from './PassPanel';
+import { defaultIdentity, planNicknameChange, PlayerIdentity, playerProgress, restoreIdentity } from './PlayerIdentity';
+import { drawPlayerAvatar, PlayerPanel } from './PlayerPanel';
+import { hasRewards, RewardAmounts, showReward } from './RewardPanel';
 import { skillLevels } from './UnitSkills';
 import {
-    achievements, claimAchievement, claimPass, DailyKey, DailyTasks, passRewards, passSummary, passTracks, PassTrack, Prize,
+    achievements, claimAchievement, claimPass, DailyKey, DailyShop, DailyTasks, localDate, passRewards, passSummary, passTracks, PassTrack, Prize,
     startingWallet,
 } from './Rewards';
 import { battlefieldWidth as WIDTH, Defense, designWidth as DESIGN_WIDTH, finalWave, isSoldierKind, SoldierKind, Upgrade, upgrades } from './Defense';
 import { showUnitDetails } from './UnitDetails';
 import { Tab, UpgradeList } from './UpgradeList';
-import { AMBER, ArtKey, BLUE, button, color, DARK, INK, inventory, label, launchScreen, MINT, MUTED, nodeAt, setFill, Visuals } from './Visuals';
+import { AMBER, ArtKey, BLUE, button, color, DARK, INK, inventory, label, launchScreen, MINT, MUTED, nodeAt, Plate, setFill, Visuals } from './Visuals';
 
 const { ccclass } = _decorator;
 const DESIGN_HEIGHT = 1280;
 const SCALE = DESIGN_WIDTH / WIDTH;
 const GAME_NAME = '无限冲锋';
 const NAV_HEIGHT = 95;
+const HOME_NAV_HEIGHT = 110;
 const offlineMinute = 60_000;
-const offlineLimit = 8 * 60 * offlineMinute;
 const profileCheckpointSeconds = 15;
+const settlementAdLimit = 3;
+const activateAccessoriesForTesting = true;
 const homeTabs = [
     { title: '商店', icon: 'shop' },
     { title: '升级', icon: 'upgrade' },
     { title: '建筑', icon: 'build' },
+    { title: '哨兵', icon: 'sentry_hub' },
 ] as const;
 type HomeTab = typeof homeTabs[number]['title'];
 const campEffects = [
@@ -38,7 +45,29 @@ const campEffects = [
     '第 2 项科技 · 兵种上限 50 级',
     '射程 +1',
 ];
+const buildingEffects: Record<Building, readonly string[]> = {
+    base: ['基地生命、回血与每回合金矿补给', '石油、石油工人与每回合石油补给', '暂无新增研究', '暂无新增研究', '允许建筑升至 Lv.5'],
+    barracks: campEffects, tankCamp: campEffects, airCamp: campEffects,
+    ...supportEffects,
+};
+const buildingIcons: Record<Building, ArtKey> = {
+    base: 'hq', barracks: 'barracks', tankCamp: 'tankCamp', airCamp: 'airCamp',
+    goldMine: 'miner', oilRefinery: 'driller', goldWorks: 'coin', bountyCenter: 'medal',
+};
 type Page = HomeTab | '任务' | '通行证' | '离线奖励';
+const pageIcons: Record<Page, ArtKey> = {
+    商店: 'shop', 升级: 'upgrade', 建筑: 'build', 哨兵: 'sentry_hub', 任务: 'daily', 通行证: 'pass', 离线奖励: 'chest',
+};
+const shopTabs = ['每日商店', '每周商店'] as const;
+const weeklyShopEnabled = false;
+type ShopOffer = { title: string; icon: ArtKey; value: string; action: string; skin: Plate; diamondPrice: boolean; tap?: () => void };
+
+function dailyResetCountdown(now: Date) {
+    const next = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+    const seconds = Math.ceil((next.getTime() - now.getTime()) / 1000);
+    return [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60]
+        .map(part => String(part).padStart(2, '0')).join(':');
+}
 
 @ccclass('Outpost')
 export class Outpost extends Component {
@@ -54,39 +83,48 @@ export class Outpost extends Component {
     private bottom = 0;
     private lastSize = '';
     private homeTab?: Page;
-    private fromShop = false;
     private battle?: BattleScreen;
     private feedback = new Feedback();
-    private homePanel?: 'settings' | 'guide';
+    private playerPanel?: PlayerPanel;
+    private identity: PlayerIdentity = { ...defaultIdentity };
+    private clearedWaves = 0;
     private daily = new DailyTasks();
+    private shop = new DailyShop();
+    private settlementAds?: { date: number; used: number };
     private achievementClaims = new Set<number>();
     private taskScroll?: ScrollView;
+    private shopTab: typeof shopTabs[number] = '每日商店';
+    private shopScroll?: ScrollView;
+    private shopCountdown?: Label;
+    private shopSecond = -1;
     private lastKills = 0;
     private lastCleared = 0;
     private offlineTime = 0;
+    private offlineCredit = 0;
     private hiddenAt?: number;
     private checkpointClock = 0;
     private taskTab: '每日任务' | '成就' = '每日任务';
     private upgradeTab: Tab = 'research';
     private selectedUnit?: SoldierKind;
-    private upgradeView?: { list: UpgradeList; message: Label };
-    private balances: { coin?: Label; oil?: Label } = {};
+    private upgradeList?: UpgradeList;
+    private coinBalance?: Label;
     private profile = new Defense(() => 0);
-    private upgradeMessage = '';
+    private accessories = new AccessoryCollection();
+    private crafting = false;
+    private craftDate = 0;
     private blueprints = startingWallet.blueprints;
     private selectedBuilding?: Building;
-    private buildingMessage = '';
     private bestClearedWave = 0;
     private passClaims = new Set<string>();
     private passScroll?: ScrollView;
-    private pageNotice = '';
-    private glint?: Node;
+    private reward?: RewardAmounts;
     private markers: { node: Node; y: number }[] = [];
     private idleTime = 0;
 
     start() {
         if (typeof document !== 'undefined') document.title = GAME_NAME;
         this.loadProfile();
+        if (activateAccessoriesForTesting) this.accessories.activateAllForTesting();
         this.feedback.load(this.node);
         this.saveProfile();
         game.on(Game.EVENT_HIDE, this.onGameHide, this);
@@ -135,17 +173,24 @@ export class Outpost extends Component {
 
     private loadProfile() {
         this.profile.ore = startingWallet.gold;
-        this.profile.oil = startingWallet.oil;
         try {
             const raw = sys.localStorage.getItem('border-outpost.upgrades.v1');
             if (!raw) return;
             const data = JSON.parse(raw);
             this.feedback.restore(data.preferences);
             if (typeof data.research === 'string') this.profile.restore(data.research);
+            this.accessories.restore(data.accessories);
             this.daily.restore(data.daily);
-            if (Number.isSafeInteger(data.offlineTime) && data.offlineTime >= 0) {
-                this.offlineTime = Math.min(offlineLimit, data.offlineTime);
+            this.shop.restore(data.shop, this.daily.save.supplies);
+            const ads = data.settlementAds;
+            if (ads?.date === localDate(new Date()) && Number.isInteger(ads.used) && ads.used >= 0 && ads.used <= settlementAdLimit) {
+                this.settlementAds = { date: ads.date, used: ads.used };
             }
+            if (Number.isSafeInteger(data.offlineTime) && data.offlineTime >= 0) {
+                this.offlineTime = Math.min(this.offlineLimit, data.offlineTime);
+            }
+            this.offlineCredit = Number.isFinite(data.offlineCredit) && data.offlineCredit >= 0
+                ? Math.min(this.offlineTime * 3 + offlineMinute, data.offlineCredit) : this.offlineTime;
             if (Number.isSafeInteger(data.lastActiveAt) && data.lastActiveAt > 0) {
                 this.accrueOfflineTime(data.lastActiveAt);
             }
@@ -153,6 +198,9 @@ export class Outpost extends Component {
             if (Number.isSafeInteger(data.bestClearedWave) && data.bestClearedWave >= 0 && data.bestClearedWave <= finalWave) {
                 this.bestClearedWave = data.bestClearedWave;
             }
+            this.identity = restoreIdentity(data.identity);
+            this.clearedWaves = Number.isSafeInteger(data.clearedWaves) && data.clearedWaves >= this.bestClearedWave
+                ? data.clearedWaves : this.bestClearedWave;
             if (Array.isArray(data.achievements)) {
                 this.achievementClaims = new Set(achievements.map(row => row.wave).filter(wave => data.achievements.includes(wave)));
             }
@@ -170,15 +218,21 @@ export class Outpost extends Component {
         } catch { /* Use the available profile when local storage is unavailable. */ }
     }
 
-    private saveProfile() {
+    private saveProfile(identity = this.identity, shop = this.shop.save) {
         try {
             sys.localStorage.setItem('border-outpost.upgrades.v1', JSON.stringify({
-                research: this.profile.serialize(), units: this.profile.unitUpgrades, daily: this.daily.save, achievements: [...this.achievementClaims],
+                research: this.profile.serialize(), units: this.profile.unitUpgrades, daily: this.daily.save, shop,
+                accessories: this.accessories.save, settlementAds: this.settlementAds,
+                identity, clearedWaves: this.clearedWaves,
+                achievements: [...this.achievementClaims],
                 preferences: this.feedback.prefs,
                 blueprints: this.blueprints, bestClearedWave: this.bestClearedWave, passClaims: [...this.passClaims],
-                offlineTime: this.offlineTime, lastActiveAt: this.hiddenAt ?? Date.now(),
+                offlineTime: this.offlineTime, offlineCredit: this.offlineCredit, lastActiveAt: this.hiddenAt ?? Date.now(),
             }));
-        } catch { /* Keep upgrades available for the current session. */ }
+            return true;
+        } catch {
+            return false;
+        }
     }
 
     onDestroy() {
@@ -196,17 +250,24 @@ export class Outpost extends Component {
         this.checkpointClock += delta;
         if (this.checkpointClock >= profileCheckpointSeconds) {
             this.checkpointClock = 0;
-            if (this.daily.refresh() && !this.battle && this.ui) { this.pageNotice = ''; this.layout(); }
+            if (this.daily.refresh() && !this.battle && this.ui) this.layout();
             this.saveProfile();
         }
         if (!this.battle) {
-            this.idleTime += delta;
-            if (this.glint) {
-                const t = Math.min(1, (this.idleTime % 4) / 0.8);
-                const size = 0.01 + Math.sin(t * Math.PI);
-                this.glint.setScale(size, size, 1);
-                this.glint.angle = t * 90;
+            if (this.homeTab === '哨兵' && this.crafting && this.craftDate !== localDate(new Date())) this.layout();
+            if (this.shopCountdown) {
+                const now = Date.now();
+                const second = Math.floor(now / 1000);
+                if (second !== this.shopSecond) {
+                    this.shopSecond = second;
+                    const date = new Date(now);
+                    if (this.shop.refresh(date)) {
+                        this.saveProfile();
+                        this.layout();
+                    } else this.shopCountdown.string = dailyResetCountdown(date);
+                }
             }
+            this.idleTime += delta;
             for (const { node, y } of this.markers) node.setPosition(node.position.x, y + 2 * Math.sin(this.idleTime * 4));
             return;
         }
@@ -216,21 +277,25 @@ export class Outpost extends Component {
 
     private recordBattleProgress(model: Defense) {
         const cleared = model.clearedWaves;
-        this.daily.advance(model.kills - this.lastKills, cleared - this.lastCleared);
+        const newWaves = Math.max(0, cleared - this.lastCleared);
+        this.daily.advance(model.kills - this.lastKills, newWaves);
         this.lastKills = model.kills;
         this.lastCleared = cleared;
-        if (cleared <= this.bestClearedWave) return false;
-        this.bestClearedWave = cleared;
-        return true;
+        this.clearedWaves += newWaves;
+        this.bestClearedWave = Math.max(this.bestClearedWave, cleared);
+        return newWaves > 0;
     }
 
     private accrueOfflineTime(since: number, now = Date.now()) {
-        this.offlineTime = Math.min(offlineLimit, this.offlineTime + Math.max(0, now - since));
+        const duration = Math.min(Math.max(0, this.offlineLimit - this.offlineTime), Math.max(0, now - since));
+        this.offlineTime += duration;
+        this.offlineCredit += duration * this.offlineOutput.goldPerHour / 60;
     }
 
     private onGameHide() {
         if (this.hiddenAt !== undefined) return;
         this.hiddenAt = Date.now();
+        this.feedback.suspendMusic(true);
         this.battle?.pauseForBackground();
         this.saveProfile();
     }
@@ -239,24 +304,26 @@ export class Outpost extends Component {
         if (this.hiddenAt === undefined) return;
         this.accrueOfflineTime(this.hiddenAt);
         this.hiddenAt = undefined;
-        if (this.daily.refresh()) this.pageNotice = '';
+        this.feedback.suspendMusic(false);
+        this.daily.refresh();
+        this.shop.refresh();
         this.saveProfile();
         if (!this.battle && this.ui) this.layout();
     }
 
-    private get offlineGold() {
-        return Math.floor(this.offlineTime / offlineMinute);
-    }
+    private get offlineOutput() { return offlineProduction(this.profile.levels.goldWorks); }
+
+    private get offlineLimit() { return this.offlineOutput.hours * 60 * offlineMinute; }
+
+    private get offlineGold() { return Math.floor(this.offlineCredit / offlineMinute); }
 
     private claimOfflineReward() {
         const gold = this.offlineGold;
         if (!gold) return;
-        this.offlineTime -= gold * offlineMinute;
+        this.offlineTime = 0;
+        this.offlineCredit -= gold * offlineMinute;
         this.profile.ore += gold;
-        this.feedback.play('reward');
-        this.pageNotice = '已领取 ' + gold + ' 金币';
-        this.saveProfile();
-        this.layout();
+        this.presentReward({ gold });
     }
 
     private onResize() {
@@ -286,54 +353,79 @@ export class Outpost extends Component {
     private layout(reset = false) {
         const passPosition = !reset && this.homeTab === '通行证' && this.passScroll
             ? passCursor(this.height - NAV_HEIGHT, this.passScroll.getScrollOffset().y) : undefined;
-        const upgradeOffset = !reset && this.homeTab === '升级' ? this.upgradeView?.list.scroll.getScrollOffset().y ?? 0 : 0;
+        const upgradeOffset = !reset && this.homeTab === '升级' ? this.upgradeList?.scroll.getScrollOffset().y ?? 0 : 0;
         const taskOffset = !reset && this.homeTab === '任务' ? this.taskScroll?.getScrollOffset().y : undefined;
-        this.taskScroll = this.passScroll = this.upgradeView = undefined;
-        this.balances = {};
+        const shopOffset = !reset ? this.shopScroll?.getScrollOffset().y ?? 0 : 0;
+        this.taskScroll = this.passScroll = undefined;
+        this.upgradeList = undefined;
+        this.shopScroll = this.shopCountdown = undefined;
+        this.coinBalance = undefined;
         const total = this.measureScreen();
         const previous = this.surface;
         if (previous) previous.active = false;
-        this.glint = undefined;
         this.markers.length = 0;
-        this.surface = nodeAt(this.node, this.battle ? '战斗界面' : '主界面',
+        this.surface = nodeAt(this.node, this.battle ? '战斗界面' : this.homeTab ?? '主界面',
             -DESIGN_WIDTH / 2, (-total / 2 + this.top) * SCALE, WIDTH, this.height);
         this.surface.setScale(SCALE, SCALE, 1);
+        this.feedback.setMusicScene(this.battle ? 'battle' : 'home');
         if (this.battle) this.battle.mount(this.surface, this.height);
-        else this.makeHome(passPosition, upgradeOffset, taskOffset);
+        else this.makeHome(passPosition, upgradeOffset, taskOffset, shopOffset);
         previous?.destroy();
     }
 
-    private navigate(page?: Page, building?: Building) {
-        this.homePanel = undefined;
-        this.feedback.play('tap');
-        this.fromShop = this.homeTab === '商店' && (page === '通行证' || page === '离线奖励');
+    private navigate(page?: Page, building?: Building, reward?: RewardAmounts) {
+        this.playerPanel = undefined;
+        this.reward = reward;
+        this.feedback.play(reward ? 'reward' : 'tap');
         this.homeTab = page;
+        this.crafting = false;
         this.selectedUnit = undefined;
         this.selectedBuilding = building;
-        this.upgradeMessage = this.buildingMessage = this.pageNotice = '';
         if (page === '任务') this.taskTab = this.hasAchievement && !this.hasDaily ? '成就' : '每日任务';
         this.layout(true);
     }
 
     private back() {
-        this.navigate(this.fromShop ? '商店' : undefined);
+        this.navigate();
     }
 
     private startBattle() {
-        this.homePanel = undefined;
+        this.playerPanel = undefined;
+        this.reward = undefined;
         this.feedback.play('deploy');
         this.lastCleared = this.lastKills = 0;
         const model = new Defense();
-        model.applyPermanentUpgrades(this.profile);
+        model.applyPermanentUpgrades(this.profile, this.accessories.loadout, this.accessories.levels);
         const bestBefore = this.bestClearedWave;
         this.homeTab = undefined;
         this.battle = new BattleScreen(this.ui, model, {
-            home: () => {
+            home: loot => {
                 this.saveProfile();
                 this.battle = undefined;
-                this.navigate();
+                this.navigate(undefined, undefined, hasRewards(loot) ? loot : undefined);
             },
-            restart: () => this.startBattle(),
+            bestWave: () => this.bestClearedWave,
+            bonusRemaining: () => this.settlementAdsRemaining(),
+            claimGoldBonus: (parent, gold, credited) => {
+                const battle = this.battle;
+                if (!battle || this.settlementAdsRemaining() === 0) return;
+                this.showRewardAd(parent, () => {
+                    if (this.battle !== battle) return;
+                    const date = localDate(new Date());
+                    const remaining = this.settlementAdsRemaining();
+                    if (remaining === 0) return;
+                    const previous = this.settlementAds;
+                    this.settlementAds = { date, used: settlementAdLimit - remaining + 1 };
+                    const previousGold = this.profile.ore;
+                    this.profile.ore += gold;
+                    if (!this.saveProfile()) {
+                        this.settlementAds = previous;
+                        this.profile.ore = previousGold;
+                        return;
+                    }
+                    credited();
+                });
+            },
             opened: () => openedCamps(this.profile.levels, bestBefore, model.clearedWaves),
             inspectCamp: key => {
                 this.battle = undefined;
@@ -345,13 +437,13 @@ export class Outpost extends Component {
                 this.saveProfile();
             },
             settle: () => {
-                const { gold, oil, blueprints } = model.settlement;
+                const loot = model.settlement;
                 this.recordBattleProgress(model);
-                this.profile.ore += gold;
-                this.profile.oil += oil;
-                this.blueprints += blueprints;
+                this.profile.ore += loot.gold;
+                this.blueprints += loot.blueprints;
+                this.accessories.tickets += loot.tickets ?? 0;
                 this.saveProfile();
-                return { gold, oil, blueprints };
+                return loot;
             },
         }, this.feedback, () => this.saveProfile());
         this.layout(true);
@@ -365,66 +457,117 @@ export class Outpost extends Component {
         return passSummary(this.bestClearedWave, this.passClaims).first;
     }
 
-    private makeHome(passPosition: number | undefined, upgradeOffset: number, taskOffset: number | undefined) {
-        if (this.daily.refresh()) this.pageNotice = '';
+    private makeHome(passPosition: number | undefined, upgradeOffset: number, taskOffset: number | undefined, shopOffset: number) {
+        this.daily.refresh();
+        this.shop.refresh();
         const { ui, surface: root } = this;
-        const offline = this.homeTab === '离线奖励';
-        const page = offline ? (this.fromShop ? '商店' : undefined) : this.homeTab;
+        const page = this.homeTab;
         const navTop = this.height - NAV_HEIGHT;
         const fullHeight = this.height + this.top + this.bottom;
         if (!page) {
             // Keep the outpost, road and foreground troops aligned with the controls on tall screens.
             const w = Math.max(WIDTH, fullHeight * 9 / 16);
             ui.picture(root, 'frontier', (WIDTH - w) / 2, -this.top, w, fullHeight);
-            this.makeLanding(root, fullHeight, navTop);
+            const homeNavTop = this.height - HOME_NAV_HEIGHT;
+            this.makeLanding(root, fullHeight, homeNavTop);
+            this.makeNavigation(root, homeNavTop);
         } else {
-            ui.picture(root, 'hangar', 0, -this.top, WIDTH, fullHeight);
-            this.makePageHeader(root, page);
+            ui.picture(root, 'hangar', 0, -this.top, WIDTH, fullHeight, page === '商店' ? '#667b99' : undefined);
+            if (page !== '哨兵') this.makePageHeader(root, page);
             switch (page) {
-                case '商店': this.makeShop(root, navTop); break;
+                case '商店': this.makeShop(root, navTop, shopOffset); break;
                 case '任务': this.makeTaskPanel(root, navTop, taskOffset); break;
                 case '升级': this.makeUpgradePanel(root, navTop, upgradeOffset); break;
                 case '建筑': this.makeBuildingMap(root, navTop); break;
+                case '哨兵':
+                    this.craftDate = localDate(new Date());
+                    accessoryPanel(ui, root, this.height, navTop, this.accessories,
+                        (change, sound) => this.changeAccessories(change, sound), this.crafting,
+                        crafting => { this.crafting = crafting; this.feedback.play('tap'); this.layout(); },
+                        receive => this.showRewardAd(root, receive));
+                    break;
                 case '通行证': this.makePassPanel(root, navTop, passPosition); break;
+                case '离线奖励': this.makeOfflinePage(root, navTop); break;
             }
+            this.makePageFooter(root, navTop, page);
         }
-        this.makeNavigation(root, navTop);
-        if (offline) this.makeOfflinePanel(root);
         if (page === '建筑' && this.selectedBuilding) this.makeBuildingDetails(root, this.selectedBuilding);
         if (page === '升级' && this.selectedUnit) this.makeUnitDetails(root, this.selectedUnit);
-        if (this.homePanel) {
-            const close = () => { this.homePanel = undefined; this.layout(); };
-            if (this.homePanel === 'guide') guide(ui, root, this.height, this.profile, this.bestClearedWave, close);
-            else settings(ui, root, this.height, this.feedback, close, () => { this.saveProfile(); this.layout(); });
+        if (!page) this.playerPanel?.mount(root, this.height);
+        if (this.reward) showReward(ui, root, this.height, this.reward, () => { this.reward = undefined; });
+    }
+
+    private openPlayerPanel() {
+        if (this.playerPanel) return;
+        this.feedback.play('tap');
+        this.playerPanel = new PlayerPanel(this.ui, {
+            read: () => ({
+                identity: this.identity,
+            }),
+            saveAvatar: avatar => this.savePlayerAvatar(avatar),
+            rename: nickname => this.renamePlayer(nickname),
+            refresh: () => this.layout(),
+            close: () => { this.playerPanel = undefined; },
+            after: (callback, seconds) => this.scheduleOnce(callback, seconds),
+        });
+        this.playerPanel.mount(this.surface, this.height);
+    }
+
+    private savePlayerAvatar(avatar: SoldierKind) {
+        const identity = { ...this.identity, avatar };
+        if (!this.saveProfile(identity)) return false;
+        this.identity = identity;
+        return true;
+    }
+
+    private changeAccessories(change: () => boolean, sound: 'tap' | 'upgrade' | 'reward' = 'tap') {
+        const previous = this.accessories.save;
+        if (!change()) return false;
+        if (!this.saveProfile()) {
+            this.accessories.restore(previous);
+            return false;
         }
+        this.feedback.play(sound);
+        return true;
+    }
+
+    private renamePlayer(nickname: string) {
+        const offer = planNicknameChange(nickname, this.identity.nickname, this.shop.diamonds);
+        if (offer.error !== undefined) return offer.error;
+        if (offer.cost === 0) return '';
+        const identity = { ...this.identity, nickname: offer.nickname };
+        const shop = this.shop.save;
+        shop.diamonds -= offer.cost;
+        if (!this.saveProfile(identity, shop)) return '保存失败，请重试';
+        this.identity = identity;
+        this.shop.restore(shop);
+        return '';
     }
 
     private wallet(root: Node, x: number, y: number, w: number, icon: ArtKey, value: string, tint: string) {
         this.ui.panel(root, 'slot', x, y, w, 40, '#ffffffef');
         this.ui.icon(root, icon, x + 20, y + 19, 32, 32);
         const text = label(root, value, x + w / 2 + 15, y + 20, w - 42, 17, tint, true, true);
-        if (icon === 'coin' || icon === 'oil') this.balances[icon] = text;
+        if (icon === 'coin') this.coinBalance = text;
     }
 
     private makeLanding(root: Node, fullHeight: number, navTop: number) {
         const ui = this.ui;
-        const oil = this.profile.oilUnlocked;
-        this.wallet(root, 16, 17, oil ? 129 : 175, 'trophy', '第 ' + this.bestClearedWave + ' 波', INK);
-        this.wallet(root, oil ? 150 : 198, 17, oil ? 125 : 159, 'coin', inventory(this.profile.ore), AMBER);
-        if (oil) this.wallet(root, 280, 17, 120, 'oil', inventory(this.profile.oil), MINT);
-        this.wallet(root, oil ? 405 : 364, 17, oil ? 119 : 160, 'plan', inventory(this.blueprints), BLUE);
-        const titleY = Math.max(151, fullHeight * 0.165 - this.top);
-        ui.icon(root, 'logo', 270, titleY, 351);
-        this.glint = ui.icon(root, 'spark', 417, titleY - 45, 24).node;
-        for (const [key, icon, title, x] of [['guide', 'manual', '作战手册', 48], ['settings', 'gear', '游戏设置', 492]] as const) {
-            ui.panel(root, 'slot', x - 27, titleY - 26, 54, 54, '#ffffffbf');
-            ui.control(root, icon, title, x, titleY, 43, () => {
-                this.homePanel = key;
-                this.feedback.play('tap');
-                this.layout();
-            });
-        }
-        const y = fullHeight * 0.567 - this.top;
+        const avatarSize = 102, avatarX = 16, avatarY = 8;
+        const avatarCenter = avatarX + avatarSize / 2;
+        drawPlayerAvatar(ui, root, this.identity.avatar, avatarCenter, avatarY + avatarSize / 2, avatarSize);
+        label(root, `Lv. ${playerProgress(this.clearedWaves).level}`, avatarCenter, avatarY + avatarSize + 11,
+            avatarSize, 16, INK, true, true, 2);
+        button(root, '查看玩家简介', avatarX, avatarY, avatarSize, avatarSize + 22, () => this.openPlayerPanel());
+        this.wallet(root, 220, 22, 148, 'coin', inventory(this.profile.ore), AMBER);
+        this.wallet(root, 376, 22, 148, 'diamond', inventory(this.shop.diamonds), MINT);
+
+        const shortcutY = Math.max(151, fullHeight * 0.165 - this.top);
+        const y = Math.min(navTop - 63, fullHeight * 0.64 - this.top);
+        const bestY = y - 65;
+        ui.panel(root, 'slot', 146, bestY - 22, 248, 44);
+        ui.icon(root, 'trophy', 174, bestY, 30);
+        label(root, `最高回合 ${this.bestClearedWave}`, 284, bestY, 193, 19, INK, true, true);
         const deploy = ui.panel(root, 'deploy', 126, y - 38, 288, 76);
         label(root, '战 斗', 270, y - 2, 169, 34, INK, true, true, 3);
         button(root, '战斗', 126, y - 38, 288, 76, () => this.startBattle(), deploy);
@@ -434,42 +577,54 @@ export class Outpost extends Component {
             { title: '通行证', icon: 'pass', ready: this.readyRewardIndex >= 0 },
             { title: '离线奖励', icon: 'chest', ready: this.offlineGold > 0 },
         ] as const;
+        const shortcutSize = 81;
+        const shortcutHalf = shortcutSize / 2;
         links.forEach(({ title, icon, ready }, index) => {
-            const x = 100 + index * 170, cy = navTop - 50;
-            const face = ui.panel(root, 'card', x - 78, cy - 27, 156, 54, '#fffffff5');
-            ui.icon(root, icon, x - 46, cy - 5, 57, 55);
-            label(root, title, x + 23, cy, 90, 17, ready ? AMBER : INK, true, true);
-            if (ready) this.markers.push({ node: ui.icon(root, 'alert', x + 68, cy - 21, 24).node, y: 21 - cy });
-            button(root, title, x - 78, cy - 34, 156, 64, () => this.navigate(title), face);
+            const x = WIDTH - shortcutHalf - 6, cy = shortcutY + index * 94;
+            const left = x - shortcutHalf, top = cy - shortcutHalf;
+            const face = ui.panel(root, 'slot', left, top, shortcutSize, shortcutSize, '#ffffffbf');
+            ui.icon(root, icon, x, cy, 64.5);
+            if (ready) this.markers.push({ node: ui.icon(root, 'alert', x + 24, cy - 24, 33).node, y: 24 - cy });
+            button(root, title, left, top, shortcutSize, shortcutSize, () => this.navigate(title), face);
         });
     }
 
     private makeNavigation(root: Node, y: number) {
         const ui = this.ui;
-        ui.picture(root, 'shade', 0, y + 6, WIDTH, NAV_HEIGHT + this.bottom);
-        ui.panel(root, 'card', -8, y, WIDTH + 16, NAV_HEIGHT + 10 + this.bottom, '#8b9fbe');
+        ui.picture(root, 'shade', 0, y + 6, WIDTH, HOME_NAV_HEIGHT + this.bottom);
+        ui.panel(root, 'card', -8, y, WIDTH + 16, HOME_NAV_HEIGHT + 10 + this.bottom, '#8b9fbe');
+        const tabWidth = 86, gap = 10;
         for (const [i, tab] of homeTabs.entries()) {
-            const x = 13 + i * 174;
-            const active = this.homeTab === tab.title || (this.fromShop && tab.title === '商店');
-            const face = ui.panel(root, active ? 'amber' : 'steel', x, y + 13, 166, 67);
-            ui.icon(root, tab.icon, x + 44, y + 44, 46, 46);
-            label(root, tab.title, x + 108, y + 45, 73, 21, active ? DARK : INK, true, true);
-            const hasCamp = tab.title === '建筑' && openedCamps(this.profile.levels, 0, this.bestClearedWave)
-                .some(key => !this.buildingOffer(key).reason);
-            if (hasCamp || tab.title === '商店' && this.daily.available('free')) ui.icon(root, 'alert', x + 150, y + 22, 22);
-            button(root, tab.title, x, y + 10, 166, 74, () => this.navigate(active ? undefined : tab.title), face);
+            const x = 13 + i * (tabWidth + gap);
+            const face = ui.panel(root, 'steel', x, y + 9, tabWidth, 92);
+            ui.icon(root, tab.icon, x + tabWidth / 2, y + 41, 52.5);
+            label(root, tab.title, x + tabWidth / 2, y + 83, tabWidth - 10, 15, INK, true, true);
+            const hasBuilding = tab.title === '建筑' && buildingKeys.some(key =>
+                this.profile.levels[key] === 0 && !this.buildingOffer(key).reason);
+            if (hasBuilding || tab.title === '商店' && this.shop.freeGoldAvailable) ui.icon(root, 'alert', x + tabWidth - 17, y + 24, 33);
+            button(root, tab.title, x, y + 7, tabWidth, 96, () => this.navigate(tab.title), face);
         }
+    }
+
+    private makePageFooter(root: Node, y: number, page: Page) {
+        const ui = this.ui;
+        ui.panel(root, 'card', -8, y, WIDTH + 16, NAV_HEIGHT + 10 + this.bottom, '#8b9fbe');
+        ui.action(root, '返回', 'steel', 15, y + 17, 148, 58, () => this.back(), '返回主界面', 20);
+        const nameWidth = page.length * 25;
+        const right = WIDTH - 25;
+        ui.icon(root, pageIcons[page], right - nameWidth - 27, y + 45, 42);
+        label(root, page, right - nameWidth / 2, y + 45, nameWidth + 12, 25, INK, true, true);
     }
 
     private makePageHeader(root: Node, page: Page) {
         const { ui, profile } = this;
-        ui.picture(root, 'shade', 0, -this.top, WIDTH, 73 + this.top, '#fffffff5');
-        ui.control(root, 'back', '返回', 37, 37, 47, () => this.back());
-        label(root, page, 77, 37, 125, 25, INK, false, true);
-        if (page === '升级' && profile.oilUnlocked) {
-            this.wallet(root, 184, 17, 114, 'coin', inventory(profile.ore), AMBER);
-            this.wallet(root, 301, 17, 109, 'oil', inventory(profile.oil), MINT);
-            this.wallet(root, 413, 17, 113, 'plan', inventory(this.blueprints), BLUE);
+        ui.picture(root, 'shade', 0, -this.top, WIDTH, 73 + this.top, page === '商店' ? '#657b9b' : '#fffffff5');
+        if (page === '商店') {
+            this.wallet(root, 159, 17, 116, 'coin', inventory(profile.ore), AMBER);
+            this.wallet(root, 282, 17, 116, 'plan', inventory(this.blueprints), BLUE);
+            this.wallet(root, 405, 17, 121, 'diamond', inventory(this.shop.diamonds), MINT);
+        } else if (page === '升级') {
+            this.wallet(root, 378, 17, 148, 'coin', inventory(profile.ore), AMBER);
         } else {
             this.wallet(root, 223, 17, 148, 'coin', inventory(profile.ore), AMBER);
             this.wallet(root, 378, 17, 148, 'plan', inventory(this.blueprints), BLUE);
@@ -494,74 +649,158 @@ export class Outpost extends Component {
         });
     }
 
-    private makeShop(root: Node, navTop: number) {
-        const { ui, offlineGold, bestClearedWave: best } = this;
-        const { free, ad: ads, next } = passSummary(best, this.passClaims);
-        const available = free + ads + Number(offlineGold > 0);
-        this.banner(root, 'cargo', '前线补给站', this.pageNotice || '每日 0 点刷新补给');
+    private makeShop(root: Node, navTop: number, offset: number) {
+        const { ui, shop } = this;
+        const activeTab = weeklyShopEnabled ? this.shopTab : '每日商店';
+
+        const offers: ShopOffer[] = shop.offers.map(offer => {
+            const gold = offer.kind === 'gold';
+            const title = gold ? '金币' : '设计图纸';
+            const diamondPrice = !offer.sold && offer.payment === 'diamonds';
+            const action = offer.sold ? (offer.price ? '已购买' : '已领取') : offer.payment === 'free' ? '免费领取'
+                : offer.payment === 'ad' ? '广告领取' : inventory(offer.price);
+            const available = !offer.sold && shop.diamonds >= offer.price;
+            const skin = !available ? 'steel'
+                : offer.payment === 'free' ? 'amber' : offer.payment === 'ad' ? 'blue' : 'jade';
+            const receive = () => {
+                const prize = shop.purchase(offer.id, offer.payment);
+                if (prize) this.creditPrize(prize);
+                else this.layout();
+            };
+            return {
+                title, icon: gold ? 'coin' : 'plan', value: inventory(offer.amount),
+                action, skin, diamondPrice,
+                tap: !available ? undefined : offer.payment === 'ad' ? () => this.showRewardAd(root, receive) : receive,
+            };
+        });
+
+        const tabsY = weeklyShopEnabled ? navTop - 59 : navTop;
+        const frameY = 88;
+        const frameH = tabsY - frameY - 14;
+        ui.panel(root, 'frame', 14, frameY, 512, frameH);
+        if (activeTab === '每日商店') {
+            const viewHeight = frameH - 30;
+            const total = 54 + 2 * 213 + 68;
+            const { content, scroll } = ui.scroll(root, '每日商店货架', 29, frameY + 15, 482, viewHeight, total, offset, SCALE);
+            this.shopScroll = scroll;
+            this.makeDailyShelf(content, total > viewHeight ? 468 : 482, offers);
+        } else {
+            label(root, '每周商店', 270, frameY + 38, 180, 20, INK, true, true);
+            label(root, '暂无商品', 270, frameY + frameH / 2, 180, 17, MUTED, true);
+        }
+
+        if (weeklyShopEnabled) shopTabs.forEach((title, i) => {
+            const x = 15 + i * 258;
+            if (activeTab === title) {
+                ui.panel(root, 'amber', x, tabsY, 252, 50);
+                label(root, title, x + 126, tabsY + 24, 230, 18, DARK, true, true);
+                return;
+            }
+            ui.action(root, title, 'steel', x, tabsY, 252, 50, () => {
+                this.feedback.play('tap');
+                this.shopTab = title;
+                this.layout(true);
+            }, '商店分类 ' + title, 18);
+        });
+    }
+
+    private buyAccessoryTicket() {
+        const shop = this.shop.save;
+        if (shop.diamonds < accessoryTicketPrice) return;
+        shop.diamonds -= accessoryTicketPrice;
+        this.accessories.tickets++;
+        if (!this.saveProfile(this.identity, shop)) {
+            this.accessories.tickets--;
+            return;
+        }
+        this.shop.restore(shop);
+        this.presentReward({ tickets: 1 });
+    }
+
+    private makeDailyShelf(parent: Node, width: number, offers: readonly ShopOffer[]) {
+        const ui = this.ui;
+        const used = this.shop.resetUsed;
+        ui.panel(parent, 'slot', 0, 0, width, 42, '#adc4e6');
+        ui.action(parent, used ? '已重置' : '重置 1/1', used ? 'steel' : 'blue', 7, 4, 108, 33, used ? undefined : () => {
+            if (!this.shop.reset()) return;
+            this.feedback.play('tap');
+            this.saveProfile();
+            this.layout();
+        }, '重置每日商店', 15);
+        label(parent, '每日限定', width / 2, 20, 162, 20, INK, true, true);
+        ui.icon(parent, 'clock', width - 106, 20, 20);
+        this.shopCountdown = label(parent, dailyResetCountdown(new Date()), width - 53, 21, 78, 15, BLUE, true, true);
+        const ticketY = 54;
+        ui.panel(parent, 'slot', 0, ticketY, width, 57);
+        ui.icon(parent, 'chip', 29, ticketY + 28, 32);
+        label(parent, '芯片 ×1', 55, ticketY + 28, 174, 18, INK, false, true);
+        const canBuy = this.shop.diamonds >= accessoryTicketPrice;
+        const ticketPrice = ui.action(parent, String(accessoryTicketPrice), canBuy ? 'jade' : 'steel',
+            width - 118, ticketY + 7, 107, 43, canBuy ? () => this.buyAccessoryTicket() : undefined, '购买芯片', 16);
+        ticketPrice.node.setPosition(width - 56, ticketPrice.node.position.y);
+        ui.icon(parent, 'diamond', width - 92, ticketY + 29, 21);
         const gap = 10;
-        const cardH = Math.min(217, Math.floor((navTop - 454) / 2));
-        const top = navTop - 16 - cardH * 2 - gap;
-        const supplyY = 219, supplyH = top - 44 - supplyY;
-        ui.panel(root, 'frame', 18, supplyY, 504, supplyH);
-        const cy = supplyY + supplyH * 0.48;
-        ui.icon(root, 'pad', 98, cy + 44, 126, 61);
-        ui.icon(root, 'supplies', 98, cy - 11, 117, 104);
-        label(root, '每日补给', 171, cy - 48, 179, 21, INK, false, true);
-        label(root, this.daily.available('free') || this.daily.available('ad') ? '今日限定' : '明日再来',
-            443, cy - 48, 112, 15, BLUE, true, true);
-        passTracks.forEach((track, i) => {
-            const x = 167 + i * 171;
-            const ready = this.daily.available(track), ad = track === 'ad';
-            ui.icon(root, 'coin', x + 47, cy - 7, 27);
-            label(root, ad ? '+150' : '+50', x + 101, cy - 7, 85, 17, ready ? AMBER : MUTED, true, true);
-            const title = ad ? '广告领取' : '免费领取';
-            ui.action(root, ready ? title : '已领取', !ready ? 'steel' : ad ? 'amber' : 'jade', x, cy + 15, 156, 51,
-                ready ? () => this.creditPrize(this.daily.supply(track)) : undefined, '每日补给' + title, 17);
+        const cardWidth = (width - gap * 2) / 3;
+        const buttonWidth = 108, buttonHeight = 44, buttonY = 152;
+        offers.forEach(({ title, icon, value, action, skin, diamondPrice, tap }, i) => {
+            const x = (cardWidth + gap) * (i % 3);
+            const y = 122 + 213 * Math.floor(i / 3);
+            const card = nodeAt(parent, title, x, y, cardWidth, 202);
+            const center = cardWidth / 2;
+            ui.panel(card, 'card', 0, 0, cardWidth, 202, '#9bb2d3');
+            label(card, title, center, 25, cardWidth - 14, 17, BLUE, true, true);
+            ui.panel(card, 'slot', center - 44, 46, 88, 85, '#cbddf9');
+            ui.icon(card, icon, center, 86, 61, 58);
+            label(card, value, center, 139, cardWidth - 16, 16, INK, true, true);
+            const caption = ui.action(card, action, skin, center - buttonWidth / 2, buttonY, buttonWidth, buttonHeight, tap,
+                title + ' ' + action + (diamondPrice ? ' 钻石' : ''), 15);
+            if (diamondPrice) {
+                caption.node.setPosition(center + 11, caption.node.position.y);
+                ui.icon(card, 'diamond', center - 17, buttonY + buttonHeight / 2, 23);
+            }
         });
-        label(root, available ? '有 ' + available + ' 份补给可领' : '离线奖励与通行证', 270, top - 27, 360, 15, MINT, true, true);
-        const offers = [
-            {
-                title: '离线奖励', icon: 'chest', ready: offlineGold > 0,
-                line: offlineGold ? '可领取 ' + offlineGold + ' 金币' : '离线每分钟积累 1 金币',
-                progress: this.offlineTime / offlineLimit, status: offlineGold + ' / ' + offlineLimit / offlineMinute + ' 金币',
-            },
-            {
-                title: '通行证', icon: 'pass', ready: free + ads > 0,
-                line: free + ads ? '免费 ' + free + ' 份  ·  广告 ' + ads + ' 份'
-                    : next ? '通关第 ' + next + ' 波解锁下一档' : '已领取全部通关奖励',
-                progress: next ? best / next : 1, status: next ? best + ' / ' + next + ' 波' : '已解锁所有档位',
-            },
-        ] as const;
-        offers.forEach((offer, i) => {
-            const { title, icon, ready, line, progress, status } = offer;
-            const y = top + (cardH + gap) * i;
-            ui.panel(root, 'frame', 18, y, 504, cardH);
-            const middle = y + cardH * 0.41;
-            ui.icon(root, icon, 93, middle, 108, 93);
-            label(root, title, 161, middle - 22, 167, 22, INK, false, true);
-            label(root, line, 161, middle + 18, 214, 15, ready ? MINT : MUTED);
-            const face = ui.panel(root, ready ? 'amber' : 'steel', 382, middle - 27, 115, 54);
-            label(root, ready ? '去领取' : '查看', 439, middle - 1, 94, 17, ready ? DARK : INK, true, true);
-            setFill(ui.meter(root, i ? 'progress' : 'wave', 45, y + cardH - 44, 300, 17), progress);
-            label(root, status, 421, y + cardH - 36, 153, 15, i ? BLUE : AMBER, true, true);
-            button(root, title, 18, y, 504, cardH, () => this.navigate(title), face);
-        });
+    }
+
+    private settlementAdsRemaining() {
+        const ads = this.settlementAds;
+        return ads && ads.date === localDate(new Date()) ? settlementAdLimit - ads.used : settlementAdLimit;
+    }
+
+    private showRewardAd(parent: Node, receive: () => void) {
+        const { ui, height } = this;
+        const y = (height - 302) / 2;
+        const root = ui.overlay(parent, '广告预览', WIDTH, height, [38, y, 464, 302], () => this.unschedule(finish));
+        label(root, '广告预览', 270, y + 38, 365, 22, INK, true, true);
+        ui.picture(root, 'cargo', 58, y + 65, 424, 137);
+        const status = label(root, '模拟广告播放中，5 秒后可领取', 270, y + 247, 392, 16, MUTED, true);
+        const finish = () => {
+            if (!root.isValid || !root.activeInHierarchy) return;
+            status.node.active = false;
+            ui.action(root, '领取奖励', 'amber', 124, y + 223, 292, 51, () => {
+                root.active = false;
+                root.destroy();
+                receive();
+            }, '领取广告奖励', 19);
+        };
+        this.scheduleOnce(finish, 5);
     }
 
     private creditPrize(prize?: Prize) {
         if (!prize) return;
         if (prize.kind === 'gold') this.profile.ore += prize.amount;
         else this.blueprints += prize.amount;
+        this.presentReward({ [prize.kind]: prize.amount });
+    }
+
+    private presentReward(rewards: RewardAmounts) {
+        this.reward = rewards;
         this.feedback.play('reward');
-        this.pageNotice = '已领取  ·  ' + (prize.kind === 'gold' ? '金币' : '设计图纸') + ' +' + inventory(prize.amount);
         this.saveProfile();
         this.layout();
     }
 
     private claimDaily(key: DailyKey) {
         if (this.daily.refresh()) {
-            this.pageNotice = '新一天的任务已刷新';
             this.layout();
             return;
         }
@@ -574,50 +813,43 @@ export class Outpost extends Component {
         const daily = taskTab === '每日任务';
         this.pair(root, ['每日任务', '成就'], ['daily', 'trophy'], daily ? 0 : 1, i => {
             this.taskTab = i === 0 ? '每日任务' : '成就';
-            this.pageNotice = '';
             this.layout(true);
         });
         if (this.hasDaily) ui.icon(root, 'alert', 243, 228, 23);
         if (this.hasAchievement) ui.icon(root, 'alert', 502, 228, 23);
-        if (daily) dailyPanel(ui, root, navTop, this.daily, this.pageNotice, key => this.claimDaily(key), () => this.startBattle());
-        else this.taskScroll = achievementPanel(ui, root, navTop, best, this.achievementClaims, this.pageNotice,
+        if (daily) dailyPanel(ui, root, navTop, this.daily, key => this.claimDaily(key), () => this.startBattle());
+        else this.taskScroll = achievementPanel(ui, root, navTop, best, this.achievementClaims,
             offset, SCALE, wave => this.creditPrize(claimAchievement(best, this.achievementClaims, wave)));
     }
 
-    private makeOfflinePanel(parent: Node) {
-        const { ui, height, offlineGold: gold } = this;
-        const root = ui.overlay(parent, '离线奖励详情', WIDTH, height);
-        const y = (height - 527) / 2;
+    private makeOfflinePage(root: Node, navTop: number) {
+        const { ui, offlineGold: gold, offlineOutput } = this;
+        const y = (73 + navTop - 527) / 2;
         ui.panel(root, 'frame', 32, y, 476, 527);
-        label(root, '离线奖励', 270, y + 51, 298, 26, INK, true, true);
-        ui.control(root, 'close', '关闭离线奖励', 465, y + 45, 43, () => this.back());
+        label(root, '累计收益', 270, y + 51, 298, 26, INK, true, true);
         ui.icon(root, 'chest', 270, y + 165, 191, 162);
         ui.icon(root, 'coin', 214, y + 276, 35);
-        label(root, '× ' + gold, 247, y + 276, 157, 27, AMBER, false, true);
-        setFill(ui.meter(root, 'wave', 89, y + 313, 362, 19), this.offlineTime / offlineLimit);
-        label(root, `已累计 ${Math.floor(gold / 60)} 小时 ${gold % 60} 分钟`, 270, y + 354, 431, 16, INK, true);
-        label(root, this.pageNotice || '每离线 1 分钟获得 1 金币，最多累计 8 小时', 270, y + 387,
-            420, 15, this.pageNotice ? MINT : MUTED, true);
-        ui.action(root, gold ? '领取奖励' : this.pageNotice ? '已领取' : '暂无可领取奖励', gold ? 'amber' : 'steel',
+        label(root, '× ' + inventory(gold), 247, y + 276, 157, 27, AMBER, false, true);
+        setFill(ui.meter(root, 'wave', 89, y + 313, 362, 19), this.offlineTime / this.offlineLimit);
+        const minutes = Math.floor(this.offlineTime / offlineMinute);
+        label(root, `已累计 ${Math.floor(minutes / 60)} 小时 ${minutes % 60} 分钟`, 270, y + 354, 431, 16, INK, true);
+        label(root, `每小时 ${offlineOutput.goldPerHour} 金币，最多累计 ${offlineOutput.hours} 小时`, 270, y + 387, 420, 15, MUTED, true);
+        ui.action(root, gold ? '领取奖励' : '暂无可领取奖励', gold ? 'amber' : 'steel',
             90, y + 424, 360, 64, gold ? () => this.claimOfflineReward() : undefined, '领取离线奖励', 20);
     }
 
     private claimPassReward(wave: number | 'allFree', track: PassTrack) {
         const result = claimPass(this.bestClearedWave, this.passClaims, wave, track);
         if (!result) return;
-        this.feedback.play('reward');
         this.profile.ore += result.gold;
         this.blueprints += result.blueprints;
-        this.pageNotice = '已领取 ' + result.count + ' 份' + (result.gold ? '   金币 +' + inventory(result.gold) : '')
-            + (result.blueprints ? '   图纸 +' + inventory(result.blueprints) : '');
-        this.saveProfile();
-        this.layout();
+        this.presentReward({ gold: result.gold, blueprints: result.blueprints });
     }
 
     private makePassPanel(root: Node, navTop: number, cursor: number | undefined) {
         this.banner(root, 'sortie', '通关奖励', '最高通关 ' + this.bestClearedWave + ' 波   ·   每 5 波一档');
         this.passScroll = passPanel(this.ui, root, navTop, SCALE, cursor, this.bestClearedWave,
-            this.passClaims, this.pageNotice, (wave, track) => this.claimPassReward(wave, track));
+            this.passClaims, (wave, track) => this.claimPassReward(wave, track));
     }
 
     private buildingOffer(key: Building) {
@@ -628,44 +860,46 @@ export class Outpost extends Component {
         const { cost, reason } = this.buildingOffer(key);
         if (reason || cost === undefined) return;
         this.blueprints -= cost;
-        this.feedback.play('upgrade');
         this.profile.levels[key]++;
-        this.buildingMessage = `${buildings[key].name}已升至 Lv.${this.profile.levels[key]}`;
-        this.saveProfile();
+        if (!this.saveProfile()) {
+            this.profile.levels[key]--;
+            this.blueprints += cost;
+            return;
+        }
+        this.feedback.play('upgrade');
         this.layout();
     }
 
     private makeBuildingMap(root: Node, navTop: number) {
         const ui = this.ui;
-        const y1 = 218, y3 = navTop - 162;
-        const y2 = (y1 + y3) / 2;
-        const sites = { base: [270, y1], barracks: [138, y2], tankCamp: [402, y2], airCamp: [270, y3] };
+        const top = 128;
+        const pitch = (navTop - top - 46) / Math.ceil(buildingKeys.length / 2);
         ui.panel(root, 'slot', 160, 83, 220, 36);
         label(root, '最高通关  ' + this.bestClearedWave + ' 波', 270, 101, 207, 16, AMBER, true, true);
-        for (const key of buildingKeys) {
-            const [x, y] = sites[key];
+        for (const [index, key] of buildingKeys.entries()) {
+            const x = index % 2 === 0 ? 138 : 402;
+            const rowTop = top + Math.floor(index / 2) * pitch;
+            const y = rowTop + pitch / 2 - 15;
+            const captionY = rowTop + pitch - 27;
             const { name, requiredWave } = buildings[key];
             const level = this.profile.levels[key];
             const locked = requiredWave > this.bestClearedWave;
             const canUpgrade = !this.buildingOffer(key).reason;
-            const isHQ = key === 'base';
-            const scale = isHQ ? 1.11 : 1;
-            ui.icon(root, 'pad', x, y + 27, 187 * scale, 91 * scale, locked ? '#a3afc9' : undefined);
-            const building = ui.icon(root, isHQ ? 'hq' : key, x, y - 21, 152 * scale, 120 * scale,
+            ui.icon(root, 'pad', x, y + 19, 166, 65, locked ? '#a3afc9' : undefined);
+            const building = ui.icon(root, buildingIcons[key], x, y - 10, 134, 80,
                 locked ? '#a7b7d2' : undefined);
             building.grayscale = locked;
-            ui.panel(root, 'slot', x - 100, y + 63, 200, 43);
+            ui.panel(root, 'slot', x - 109, captionY - 18, 218, 36);
             if (locked) {
-                ui.icon(root, 'lock', x - 79, y + 84, 21);
-                label(root, name + ' · 通关 ' + requiredWave + ' 波', x + 13, y + 84, 156, 15, INK, true, true);
+                ui.icon(root, 'lock', x - 85, captionY, 19);
+                label(root, name + ' · 通关 ' + requiredWave + ' 波', x + 13, captionY, 170, 15, INK, true, true);
             } else {
                 const caption = level ? name + '  Lv.' + level : name + '  待建设';
-                label(root, caption, x - (canUpgrade ? 12 : 0), y + 84, 153, 17, level ? BLUE : AMBER, true, true);
-                if (canUpgrade) this.markers.push({ node: ui.icon(root, 'upgrade', x + 73, y + 84, 24).node, y: -y - 84 });
+                label(root, caption, x - (canUpgrade ? 12 : 0), captionY, 174, 17, level ? BLUE : AMBER, true, true);
+                if (canUpgrade) this.markers.push({ node: ui.icon(root, 'upgrade', x + 87, captionY, 22).node, y: -captionY });
             }
-            button(root, name, x - 105, y - 92, 210, 200, () => {
+            button(root, name, x - 109, rowTop, 218, pitch - 5, () => {
                 this.selectedBuilding = key;
-                this.buildingMessage = '';
                 this.layout();
             }, building);
         }
@@ -674,27 +908,20 @@ export class Outpost extends Component {
 
     private makeBuildingDetails(parent: Node, key: Building) {
         const { ui, height } = this;
-        const root = ui.overlay(parent, '建筑详情', WIDTH, height);
         const level = this.profile.levels[key];
         const { cost, reason } = this.buildingOffer(key);
         const { name } = buildings[key];
         const base = key === 'base';
         const y = (height - 746) / 2;
-        ui.panel(root, 'frame', 23, y, 494, 746);
+        const root = ui.overlay(parent, '建筑详情', WIDTH, height, [23, y, 494, 746], () => {
+            this.selectedBuilding = undefined;
+        });
         label(root, name + '  Lv.' + level, 53, y + 49, 200, 23, INK, false, true);
         this.wallet(root, 270, y + 29, 156, 'plan', inventory(this.blueprints), BLUE);
-        ui.control(root, 'close', '离开', 469, y + 48, 44, () => {
-            this.selectedBuilding = undefined;
-            this.buildingMessage = '';
-            this.layout();
-        });
         ui.icon(root, 'pad', 270, y + 211, 237);
-        ui.icon(root, base ? 'hq' : key, 270, y + 155, 194, 155);
-        label(root, this.buildingMessage || (level ? '建筑升级效果' : '建成后可解锁以下效果'), 270, y + 292,
-            422, 18, this.buildingMessage ? MINT : BLUE, true, true);
-        const effects = base
-            ? ['基地生命、回血与每回合金矿补给', '石油、石油工人与每回合石油补给', '暂无新增研究', '暂无新增研究', '允许营地升至 Lv.5']
-            : campEffects;
+        ui.icon(root, buildingIcons[key], 270, y + 155, 194, 155);
+        label(root, level ? '建筑升级效果' : '建成后可解锁以下效果', 270, y + 292, 422, 18, BLUE, true, true);
+        const effects = buildingEffects[key];
         effects.forEach((effect, index) => {
             const done = level > index;
             const next = level === index;
@@ -704,7 +931,7 @@ export class Outpost extends Component {
             label(root, 'Lv.' + (index + 1), 88, cy, 48, 15, done ? MINT : next ? AMBER : MUTED, false, true);
             label(root, effect, 142, cy, 339, 15, done || next ? INK : MUTED);
         });
-        label(root, reason || (base ? '升级基地可提高营地等级上限' : '营地等级不能超过基地等级'),
+        label(root, reason || (base ? '升级基地可提高建筑等级上限' : '建筑等级不能超过基地等级'),
             270, y + 610, 444, 16, reason && cost !== undefined ? AMBER : MUTED, true);
         const title = cost === undefined ? '已完成' : (level ? '升级' : '建设') + '  ·  ' + cost + ' 张设计图纸';
         ui.action(root, title, reason ? 'steel' : 'amber', 71, y + 648, 398, 65,
@@ -718,21 +945,18 @@ export class Outpost extends Component {
         this.banner(root, 'armory', research ? '常驻研究' : '兵种升级', '升级效果在每场战斗中生效');
         this.pair(root, ['研究', '雇佣'], ['research', 'rifle'], research ? 0 : 1, i => {
             this.upgradeTab = i === 0 ? 'research' : 'recruit';
-            this.upgradeMessage = '';
             this.layout(true);
         });
-        const list = new UpgradeList(this.ui, root, model, this.upgradeTab, true, keys, 290, navTop - 351,
-            offset, SCALE, key => {
-                if (isSoldierKind(key)) {
-                    this.selectedUnit = key;
-                    this.upgradeMessage = '';
-                    this.makeUnitDetails(root, key);
-                } else this.purchasePermanent(key);
+        const listHeight = navTop - 307;
+        const list = new UpgradeList(this.ui, root, model, this.upgradeTab, true, keys, 290, listHeight,
+            offset, SCALE, key => this.purchasePermanent(key), key => {
+                this.selectedUnit = key;
+                this.makeUnitDetails(root, key);
             });
-        const space = navTop - 351 - list.rowsHeight;
+        const space = listHeight - list.rowsHeight;
         if (space > 172) {
             const cy = 290 + list.rowsHeight + space / 2;
-            const next = buildingKeys.find(key => key !== 'base' && !model.levels[key]);
+            const next = camps.find(key => !model.levels[key]);
             this.ui.icon(root, next ?? 'drone', 270, cy - 23, 114, 99);
             const hint = next ? (this.bestClearedWave >= buildings[next].requiredWave
                 ? '已开放建设，前往「建筑」建造' + buildings[next].name
@@ -740,49 +964,26 @@ export class Outpost extends Component {
                 : research ? '升级营地可开放更多研究' : '提升攻击力与攻速，解锁更多兵种';
             label(root, hint, 270, cy + 59, 458, 16, INK, true, true, 1);
         }
-        this.ui.panel(root, 'slot', 25, navTop - 53, 490, 42);
-        const tip = research ? '使用金币或石油研究，建筑等级决定研究项目' : '点开兵种查看技能，升至 10、30、50 级自动激活';
-        const message = label(root, this.upgradeMessage || tip, 270, navTop - 32, 463, 15,
-            this.upgradeMessage ? AMBER : MUTED, true);
-        this.upgradeView = { list, message };
+        this.upgradeList = list;
     }
 
     private makeUnitDetails(parent: Node, key: SoldierKind) {
         showUnitDetails(this.ui, parent, this.height, this.profile, key, {
-            close: () => {
-                this.selectedUnit = undefined;
-                this.upgradeMessage = '';
-            },
-            upgrade: target => this.purchasePermanent(key, target),
+            close: () => { this.selectedUnit = undefined; },
         });
     }
 
-    private purchasePermanent(key: Upgrade, target?: number) {
-        if (isSoldierKind(key)) {
-            const failure = this.profile.upgradeUnit(key, target);
-            this.upgradeMessage = failure || `${upgrades[key].title} · 升级完成`;
-            if (!failure) {
-                this.feedback.play('upgrade', 170);
-                this.saveProfile();
-            }
-        } else {
-            const failure = this.profile.buy(key);
-            this.upgradeMessage = failure.replace('金矿', '金币') || `${upgrades[key].title} · 研究完成`;
-            if (!failure) {
-                this.feedback.play('upgrade', 170);
-                this.saveProfile();
-            }
-            if (!failure && this.profile.researchComplete(key)) {
-                this.layout();
-                return;
-            }
-            if (this.upgradeView) {
-                this.upgradeView.message.string = this.upgradeMessage;
-                this.upgradeView.message.color = color(AMBER);
-            }
+    private purchasePermanent(key: Upgrade) {
+        const unit = isSoldierKind(key);
+        const failure = unit ? this.profile.upgradeUnit(key) : this.profile.buy(key);
+        if (failure) return;
+        this.feedback.play('upgrade', 170);
+        this.saveProfile();
+        if (!unit && this.profile.researchComplete(key)) {
+            this.layout();
+            return;
         }
-        if (this.balances.coin) this.balances.coin.string = inventory(this.profile.ore);
-        if (this.balances.oil) this.balances.oil.string = inventory(this.profile.oil);
-        this.upgradeView?.list.refresh();
+        if (this.coinBalance) this.coinBalance.string = inventory(this.profile.ore);
+        this.upgradeList?.refresh();
     }
 }

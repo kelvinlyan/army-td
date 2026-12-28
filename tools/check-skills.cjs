@@ -118,15 +118,16 @@ test('Technology raises caps independently of unlocked skills. Battles inherit u
     assert.equal(battle.buy('capacity'), '');
     assert.equal(battle.buy('carrier'), '');
     battle.step(0.1, 270, 240, 240);
-    assert.ok(battle.combat.state(battle.squad[1]));
-    assert.equal(profile.combat.state(battle.squad[1]), undefined);
+    const carrier = battle.squad.find(unit => unit.kind === 'carrier');
+    assert.ok(battle.combat.state(carrier));
+    assert.equal(profile.combat.state(carrier), undefined);
     assert.ok(!battle.serialize().includes('wingCooldown'));
     assert.equal(profile.levels.carrier, 0);
     const next = new Defense(() => 0);
     next.applyPermanentUpgrades(profile);
     assert.equal(next.wave, 0);
     assert.equal(next.population, 1);
-    assert.equal(next.combat.state(battle.squad[1]), undefined);
+    assert.equal(next.combat.state(carrier), undefined);
     assert.notEqual(battle.unitUpgrades, profile.unitUpgrades);
 });
 
@@ -448,19 +449,21 @@ test('Battle speed and display FPS do not change weapon output or timed skills',
     }
 });
 
-test('Damage from a delayed skill can complete a wave once. No base attack or lingering damage in the next fight', () => {
+test('A delayed kill pays once and the round reward waits for the timer', () => {
     const { model, add, step, power } = arena('tank2', 50);
     const wallet = model.ore;
     model.remaining = 0;
+    model.roundRemaining = 1.31;
     add(30, 0, { hp: power * 1.7 });
     step();
-    assert.equal(model.preparing, false);
+    assert.equal(model.clearedWaves, 11);
     model.squad = [];
     step(0.6);
-    assert.equal(model.preparing, true);
+    assert.equal(model.clearedWaves, 11);
     assert.equal(model.kills, 1);
-    near(model.ore - wallet, model.waveSupply(12).ore + 4 + 0.61);
+    near(model.ore - wallet, 4 + 0.61);
     step(0.7);
+    assert.equal(model.clearedWaves, 12);
     near(model.ore - wallet, model.waveSupply(12).ore + 4 + 1.31);
     const next = arena('tank2', 50);
     next.model.squad = [];
@@ -481,19 +484,20 @@ test('All 10 top-rank units can fight together in an actual late wave and start 
     battle.levels.capacity = 7;
     for (const k of kinds) if (k !== 'rifle') assert.equal(battle.buy(k), '');
     battle.wave = 79;
-    battle.timer = 0;
+    battle.roundRemaining = 0;
     const startingPopulation = battle.population;
-    let frames = 0;
+    let frames = 0, roster = 0;
     do {
         battle.advance(0.05, 270, 248, 248);
+        if (!roster) roster = battle.forecast.count;
         assert.ok(!battle.lost && Number.isFinite(battle.hp));
         assert.equal(battle.population, startingPopulation);
         assert.ok(battle.effects.every(e => Number.isFinite(e.x + e.y + e.time)));
         assert.ok(battle.enemies.every(e => e.hp > 0 && e.hp <= e.maxHp));
-    } while (!battle.preparing && ++frames < 2200);
-    assert.equal(battle.wave, 80);
-    assert.equal(battle.kills, battle.waveSize);
-    assert.ok(battle.preparing);
+    } while (battle.clearedWaves < 80 && ++frames < 2200);
+    assert.equal(battle.wave, 81);
+    assert.equal(battle.clearedWaves, 80);
+    assert.equal(battle.kills + battle.enemies.length, roster);
     const next = new Defense(() => 0);
     next.applyPermanentUpgrades(profile);
     assert.equal(next.population, 1);

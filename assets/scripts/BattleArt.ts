@@ -1,41 +1,14 @@
-import { Color, Label, Node, Sprite, UIOpacity } from 'cc';
+import { Color, Label, Node, UIOpacity } from 'cc';
 import { battlefieldWidth as WIDTH, Defense, Effect, flameHalfAngle, station, stationPoint } from './Defense';
 import { invasionFrames, UnitKey, unitFrames } from './SpriteSheet';
 import { wingPosition } from './UnitCombat';
 import { skillTuning } from './UnitSkills';
-import { AMBER, ArtKey, color, INK, label, nodeAt, Visuals } from './Visuals';
+import { fade, Layer } from './BattleLayer';
+import { AccessoryArt } from './AccessoryArt';
+import { AMBER, color, INK, label, nodeAt, Visuals } from './Visuals';
 
-const opacity = Array.from({ length: 33 }, (_, i) => new Color(255, 255, 255, Math.round(i * 255 / 32)));
-const fade = (value: number) => opacity[Math.min(32, Math.max(0, Math.round(value * 32)))];
 const hurt = color('#ff9784');
 const shade = color('#28162a74');
-
-// Pool by draw layer rather than by unit id. A wave never has to allocate sprites for every shot.
-class Layer {
-    private sprites: Sprite[] = [];
-    private used = 0;
-    constructor(private root: Node, private ui: Visuals) {}
-
-    put(key: ArtKey, x: number, y: number, w: number, h: number, angle = 0, tint: Readonly<Color> = Color.WHITE) {
-        const sprite = this.sprites[this.used] ?? (this.sprites[this.used] = this.ui.picture(this.root, key, 0, 0, 1, 1));
-        this.used++;
-        const frame = this.ui.frame(key);
-        if (sprite.spriteFrame !== frame) sprite.spriteFrame = frame;
-        const node = sprite.node;
-        node.active = true;
-        if (node.scale.x !== w || node.scale.y !== h) node.setScale(w, h, 1);
-        if (node.position.x !== x || node.position.y !== -y) node.setPosition(x, -y);
-        if (node.angle !== angle) node.angle = angle;
-        sprite.color = tint;
-    }
-
-    finish() {
-        for (let i = this.used; i < this.sprites.length && this.sprites[i].node.active; i++) {
-            this.sprites[i].node.active = false;
-        }
-        this.used = 0;
-    }
-}
 
 export class BattleArt {
     private shadows: Layer;
@@ -45,6 +18,7 @@ export class BattleArt {
     private health: Layer;
     private numbers: Node;
     private damageLabels: { text: Label; fade: UIOpacity }[] = [];
+    private gearArt: AccessoryArt;
     private cx = WIDTH / 2;
 
     constructor(root: Node, ui: Visuals, private cy: number, private top: number, private bottom: number) {
@@ -56,8 +30,10 @@ export class BattleArt {
         ui.icon(root, 'pad', this.cx, cy + 20, 111);
         this.shadows = new Layer(nodeAt(root, '驻扎与阴影', 0, 0, WIDTH, bottom), ui);
         this.groundEffects = new Layer(nodeAt(root, '范围伤害与残迹', 0, 0, WIDTH, bottom), ui);
+        const gearGround = nodeAt(root, '哨兵场地', this.cx, cy, 0, 0);
         this.units = new Layer(nodeAt(root, '作战单位', 0, 0, WIDTH, bottom), ui);
         this.effects = new Layer(nodeAt(root, '战斗特效', 0, 0, WIDTH, bottom), ui);
+        this.gearArt = new AccessoryArt(ui, gearGround, nodeAt(root, '哨兵特效', this.cx, cy, 0, 0));
         this.health = new Layer(nodeAt(root, '敌方生命', 0, 0, WIDTH, bottom), ui);
         this.numbers = nodeAt(root, '伤害数字', 0, 0, WIDTH, bottom);
     }
@@ -71,6 +47,8 @@ export class BattleArt {
     draw(model: Defense, showNumbers = true) {
         const { cx, cy } = this;
         const time = model.time;
+        const gear = model.accessories;
+        this.gearArt.draw(gear, time);
         const critical = model.hp < model.maxHp * 0.3;
         this.unit('base', cx, cy - 6, false, 1, critical && Math.sin(time * 7) > 0);
         for (const enemy of model.enemies) {
@@ -97,6 +75,11 @@ export class BattleArt {
                 this.health.put('danger', x - 10 + remaining / 2, y - height - 6, remaining, 2.4);
             }
             const status = model.combat.status(enemy);
+            const control = gear.status(enemy);
+            if ((control?.netUntil ?? 0) > time) this.gearArt.net(enemy.x, enemy.y + bob, size, time);
+            if ((control?.stunUntil ?? 0) > time) {
+                this.health.put('stunStars', x, y - height - 14, 26, 24, Math.sin(time * 9) * 12);
+            }
             if (status?.burn) {
                 this.effects.put('igniteFX', x + height * 0.65, y + 3, 10, 14 + 2 * Math.sin(18 * time + enemy.id));
             }
@@ -118,6 +101,7 @@ export class BattleArt {
             const hover = flying ? 2 * Math.sin(time * 3 + soldier.postAngle) : 0;
             this.shadows.put('shadow', x, y + (flying ? 20 : width * 0.37), width * 0.88, width * 0.25, 0, shade);
             this.unit(soldier.kind, x, y + hover, Math.cos(soldier.facing) < 0);
+            if (gear.boosted(soldier)) this.effects.put('overclock', x, y - 21 + Math.sin(time * 7) * 2, 18, 18);
             if (soldier.kind === 'carrier') {
                 const rank = model.unitSkillRank('carrier');
                 const count = rank >= 2 ? skillTuning.carrier.wings : rank;
@@ -139,6 +123,14 @@ export class BattleArt {
                 }
             }
         }
+        for (const mirror of gear.mirrors) {
+            const [, , w, h, width] = unitFrames[mirror.kind];
+            this.groundEffects.put('projector', cx + mirror.x, cy + mirror.y + 3, width * 1.35, width,
+                0, fade(0.78 + 0.16 * Math.sin(time * 8)));
+            this.units.put(mirror.kind, cx + mirror.x, cy + mirror.y, Math.cos(mirror.facing) < 0 ? -width : width,
+                width * h / w, 0, color('#84edffca'));
+        }
+        this.gearArt.finish();
         const hasAd = !!model.adReward;
         let count = 0;
         for (const fx of model.effects) {

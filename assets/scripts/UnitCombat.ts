@@ -27,7 +27,7 @@ const epsilon = 1e-8;
 const distance2 = (a: Point, b: Point) => (a.x - b.x) ** 2 + (a.y - b.y) ** 2;
 
 export function canTarget(weapon: Weapon, enemy: Enemy) {
-    return enemy.hp > 0 && (!weapon.targets || weapon.targets === (enemy.airborne ? 'air' : 'ground'));
+    return enemy.hp > 0 && !enemy.entering && (!weapon.targets || weapon.targets === (enemy.airborne ? 'air' : 'ground'));
 }
 
 export function isHeavy(enemy: Enemy) {
@@ -103,7 +103,7 @@ export class UnitCombat {
     }
 
     private hurt(source: SoldierKind, enemy: Enemy, damage: number, execute = 0, flash = true) {
-        if (enemy.hp <= 0) return 0;
+        if (enemy.hp <= 0 || enemy.entering) return 0;
         const state = this.conditions.get(enemy);
         if ((state?.exposedUntil ?? 0) > this.world.time) damage *= 1 + spec.elite.vulnerability;
         const before = enemy.hp;
@@ -397,10 +397,10 @@ export class UnitCombat {
     }
 
     /** Launched craft use the carrier's command radius, but their own timer and targets. */
-    wings(carrier: Soldier, rank: SkillRank, range: number, damage: number, dt: number) {
+    wings(carrier: Soldier, rank: SkillRank, range: number, damage: number, dt: number, speed = 1) {
         const state = this.unitState(carrier);
         // Carry only the overrun of a running timer. A newly launched or idle wing fires immediately.
-        state.wingCooldown = state.wingCooldown > 0 ? state.wingCooldown - dt : 0;
+        state.wingCooldown = state.wingCooldown > 0 ? state.wingCooldown - dt * speed : 0;
         if (state.wingCooldown > epsilon) return;
         const data = spec.carrier;
         const count = rank >= 2 ? data.wings : 1;

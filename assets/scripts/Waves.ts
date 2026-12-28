@@ -1,7 +1,9 @@
 import { buildings } from './Buildings';
 
-/** One schedule drives the wave forecast, spawning, progress and the field manual. */
+/** One schedule drives the wave forecast and spawning. */
 export const finalWave = 1000;
+export const waveSeconds = 20;
+export const openingSeconds = 5;
 export const firstAirWave = buildings.barracks.requiredWave + 1;
 export const openingWaves = { through: 10, count: 20, hp: 5, damage: 1, attackInterval: 1 };
 export const eventInterval = 10;
@@ -33,7 +35,7 @@ export const formations = {
 } as const;
 type Formation = keyof typeof formations;
 export type WavePlan = {
-    wave: number; formation: Formation; count: number; pack: number; gap: number; prep: number;
+    wave: number; formation: Formation; count: number; pack: number; gap: number;
     flyers: boolean; hasFlyers: boolean; boss?: BossKind; name: string; hint: string;
 };
 
@@ -59,7 +61,6 @@ export function planWave(wave: number, airDefense: boolean, extraEnemies: boolea
         wave: n, formation, boss, flyers, count, pack,
         hasFlyers: flyers && formation !== 'armor' && formation !== 'sprint',
         gap: opening ? Math.max(0.27, 0.92 - n * 0.036) : n <= 35 ? 1.05 : n <= 100 ? 0.92 : 0.8,
-        prep: n === 1 ? 10 : opening || boss || n === openingWaves.through + 1 || n === firstAirWave ? 7 : 4,
         name: boss ? bosses[boss].title : formations[formation].name,
         hint: boss ? bosses[boss].hint : formations[formation].hint,
     };

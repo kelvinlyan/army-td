@@ -5,7 +5,14 @@ const path = require('node:path');
 const { gameLoader } = require('./load-game.cjs');
 
 const assets = path.join(__dirname, '..', 'assets');
-const { textures, commandFrames, unitFrames, launchFrames, abilityFrames, invasionFrames } = gameLoader()('./SpriteSheet');
+const { textures, commandFrames, unitFrames, launchFrames, abilityFrames, invasionFrames, waveEventFrames, sentinelFrames } = gameLoader()('./SpriteSheet');
+const { accessoryKeys } = gameLoader()('./Accessories');
+for (const key of accessoryKeys) {
+    assert(sentinelFrames['sentry_' + key] && sentinelFrames['mini_' + key], 'Missing sentinel art for ' + key);
+}
+for (const name of ['cast', 'emp', 'shatter']) {
+    for (let i = 0; i < 4; i++) assert(sentinelFrames[name + i], 'Missing animation frame ' + name + i);
+}
 const folder = path.join(assets, 'resources');
 const seen = new Set();
 
@@ -69,7 +76,8 @@ assert.equal(ref.__uuid__, checkTexture(launch), 'Stale launch texture in Outpos
 checkAtlas(launch, launchFrames);
 const keys = new Set();
 for (const [file, atlas] of Object.entries({
-    army: unitFrames, command: commandFrames, abilities: abilityFrames, invasion: invasionFrames,
+    army: unitFrames, command: commandFrames, abilities: abilityFrames, invasion: invasionFrames, 'wave-events': waveEventFrames,
+    sentinels: sentinelFrames, workshop: gameLoader()('./SpriteSheet').workshopFrames,
 })) {
     assert(textures.includes(file), 'Atlas not in the loader: ' + file);
     for (const key of Object.keys(atlas)) {
@@ -90,13 +98,15 @@ function checkMeta(file, importer) {
 for (const file of fs.readdirSync(path.join(assets, 'scripts')).filter(file => file.endsWith('.ts'))) {
     checkMeta(path.join(assets, 'scripts', file), 'typescript');
 }
-const sfx = path.join(folder, 'sfx');
-checkMeta(sfx, 'directory');
-const cues = new Set();
-const { Feedback } = gameLoader({ resources: { load: key => cues.add(key) } })('./Feedback');
+checkMeta(path.join(folder, 'sfx'), 'directory');
+checkMeta(path.join(folder, 'music'), 'directory');
+const audio = new Set();
+const { Feedback } = gameLoader({ resources: { load: key => audio.add(key) } })('./Feedback');
 new Feedback().load({ addComponent: () => ({}) });
-assert.equal(cues.size, 10);
-for (const cue of cues) {
+assert.equal([...audio].filter(key => key.startsWith('sfx/')).length, 10);
+assert.deepEqual([...audio].filter(key => !key.startsWith('sfx/')).sort(), ['music/battle', 'music/home']);
+for (const cue of audio) {
+    const music = cue.startsWith('music/');
     const file = path.join(folder, cue + '.wav');
     assert(checkMeta(file, 'audio-clip').files.includes('.wav'), file);
     const data = fs.readFileSync(file);
@@ -104,13 +114,18 @@ for (const cue of cues) {
     assert.equal(data.toString('ascii', 8, 16), 'WAVEfmt ', cue);
     assert.equal(data.readUInt32LE(4) + 8, data.length, cue);
     assert.equal(data.readUInt16LE(20), 1, 'Expected PCM: ' + cue);
-    assert.equal(data.readUInt16LE(22), 1, 'Expected mono: ' + cue);
-    assert.equal(data.readUInt32LE(24), 24000, cue);
+    assert.equal(data.readUInt16LE(22), music ? 2 : 1, cue);
+    assert.equal(data.readUInt32LE(24), music ? 48000 : 24000, cue);
     assert.equal(data.readUInt16LE(34), 16, cue);
     assert.equal(data.toString('ascii', 36, 40), 'data', cue);
     assert.equal(data.readUInt32LE(40) + 44, data.length, cue);
+    if (music) {
+        assert.equal(data.readUInt32LE(40) / (48000 * 4), cue === 'music/home' ? 40 : 32, cue);
+        assert.equal(data.readUInt32LE(44), 0, 'Nonzero loop start: ' + cue);
+        assert.equal(data.readUInt32LE(data.length - 4), 0, 'Nonzero loop end: ' + cue);
+    }
     let peak = 0;
     for (let i = 44; i < data.length; i += 2) peak = Math.max(peak, Math.abs(data.readInt16LE(i)));
     assert(peak > 500 && peak < 32767, 'Silent or clipped cue: ' + cue);
 }
-console.log('Verified script metadata and ' + cues.size + ' in-game sound effects.');
+console.log('Verified script metadata, 10 in-game sound effects and 2 background music loops.');

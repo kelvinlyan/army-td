@@ -1,10 +1,10 @@
 import { Node, Vec2 } from 'cc';
 import { passRewards, passSummary, PassTrack, passTracks } from './Rewards';
-import { AMBER, BLUE, button, DARK, INK, label, MINT, MUTED, nodeAt, Visuals } from './Visuals';
+import { AMBER, amount, button, DARK, INK, label, MINT, MUTED, nodeAt, Visuals } from './Visuals';
 
 const top = 282;
 function passLayout(navTop: number) {
-    const h = navTop - top - 100;
+    const h = navTop - top - 74;
     return { h, pitch: h / Math.max(3, Math.floor(h / 158)) };
 }
 
@@ -15,7 +15,7 @@ export function passCursor(navTop: number, offset: number) {
 }
 
 export function passPanel(ui: Visuals, root: Node, navTop: number, scale: number, cursor: number | undefined,
-    best: number, claims: Set<string>, notice: string, claim: (wave: number | 'allFree', track: PassTrack) => void) {
+    best: number, claims: Set<string>, claim: (wave: number | 'allFree', track: PassTrack) => void) {
     const summary = passSummary(best, claims);
     ui.panel(root, 'titleBar', 14, 218, 512, 55);
     ui.icon(root, 'medal', 61, 245, 33);
@@ -49,7 +49,7 @@ export function passPanel(ui: Visuals, root: Node, navTop: number, scale: number
                 187, cardH, ready ? undefined : '#abb9c7');
             const iconSize = Math.min(71, cardH * 0.33);
             ui.icon(row, gold ? 'coin' : 'plan', x + 94, cy - cardH * 0.22, iconSize).grayscale = claimed;
-            label(row, (gold ? '金币' : '图纸') + ' ×' + reward[track], x + 94, cy + cardH * 0.05,
+            label(row, (gold ? '金币' : '图纸') + ' ×' + amount(reward[track]), x + 94, cy + cardH * 0.05,
                 164, 17, INK, true, true);
             const actionY = cy + cardH * 0.28;
             if (ready) {
@@ -90,8 +90,6 @@ export function passPanel(ui: Visuals, root: Node, navTop: number, scale: number
         scroll.stopAutoScroll();
         scroll.scrollToOffset(new Vec2(0, initial));
     };
-    label(root, notice || '免费 ' + summary.free + ' 份可领   ·   广告 ' + summary.ad + ' 份可领',
-        270, navTop - 80, 497, 15, notice ? MINT : BLUE, true, true, 1);
     ui.action(root, summary.first >= 0 ? '定位可领' : summary.next ? '下一档' : '回到顶端',
         'steel', 21, navTop - 60, 181, 50, jump, '定位奖励', 17);
     ui.action(root, summary.free ? '一键领取免费  ×' + summary.free : '暂无免费奖励', summary.free ? 'jade' : 'steel',

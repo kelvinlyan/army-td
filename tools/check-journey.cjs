@@ -8,7 +8,6 @@ const { startingWallet, claimPass, achievements, claimAchievement } = load('./Re
 
 const profile = new Defense(() => 0);
 profile.ore = startingWallet.gold;
-profile.oil = startingWallet.oil;
 let best = 0, plans = startingWallet.blueprints, seed = 111;
 const claims = new Set(), earned = new Set();
 const random = () => ((seed = seed * 16807 % 2147483647) - 1) / 2147483646;
@@ -51,21 +50,20 @@ function play(until, deployment, orders = {}) {
     assert.equal(game.squad.length, 1);
     invest(game, deployment);
     let cleared = 0;
-    while (!game.finished && cleared < until && game.time < 20000) {
+    while (!game.finished && cleared < until && game.time < 20100) {
         game.advance(0.2, 270, 248, 248);
-        if (!game.preparing || game.wave === cleared) continue;
-        cleared = game.wave;
+        if (game.clearedWaves === cleared) continue;
+        cleared = game.clearedWaves;
         if (orders[cleared]) invest(game, orders[cleared]);
     }
     assert.equal(game.clearedWaves, until);
     assert.equal(game.won, until === finalWave);
-    assert.equal(game.bossesDefeated, until / 10 - 1);
+    assert.equal(game.bossesDefeated + game.enemies.filter(enemy => enemy.boss && enemy.wave <= until).length, until / 10 - 1);
     assert.equal(game.combat.breakdown.reduce((sum, e) => sum + e.kills, 0), game.kills);
     best = Math.max(best, game.clearedWaves);
     const rewards = game.settlement;
     plans += rewards.blueprints;
     profile.ore += rewards.gold;
-    profile.oil += rewards.oil;
     const pass = claimPass(best, claims, 'allFree', 'free');
     if (pass) {
         plans += pass.blueprints;
@@ -77,7 +75,7 @@ function play(until, deployment, orders = {}) {
         if (reward?.kind === 'blueprints') plans += reward.amount;
     }
     console.log('Cleared', cleared, '| units', game.squad.length, '| kills', game.kills, '| bosses', game.bossesDefeated,
-        '| minutes at 3x', (game.time / 180).toFixed(2), '| wallet', profile.ore, profile.oil, plans);
+        '| minutes at 3x', (game.time / 180).toFixed(2), '| wallet', profile.ore, plans);
 }
 
 // Unlock the first camp using only the rifle unit.
@@ -85,13 +83,13 @@ play(30, { capacity: 3, rifle: 15, armor: 10, repair: 5 });
 build('base', 3);
 build('barracks', 3);
 invest(profile, { damage: 5, rate: 5, infantryTraining: 1 });
-train('rifle', 5);
+train('rifle', 4);
 
 // Add anti-air infantry and gather the plans needed for the other two branches.
 play(130, { capacity: 10, armor: 35, repair: 12, damage: 42, rate: 38, rifle: 7, flamer: 7, heavy: 6, elite: 5 });
 for (const key of camps) build(key, 3);
 invest(profile, { tankDamage: 2, airDamage: 2, tankRate: 2, airRate: 2, tankTraining: 1, airTraining: 1 });
-train('tank3', 10);
+train('tank3', 4);
 train('fighter', 10);
 
 // Deploy all ten types. Each subsequent order is placed between cleared waves using battle income.

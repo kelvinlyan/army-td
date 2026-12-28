@@ -3,7 +3,7 @@
 const assert = require('node:assert/strict');
 const load = require('./load-game.cjs').gameLoader();
 const { Defense, upgrades, isSoldierKind } = load('./Defense');
-const { finalWave } = load('./Waves');
+const { broodSize, finalWave, openingSeconds, waveSeconds } = load('./Waves');
 
 const seed = Number(process.argv[2] ?? 2026);
 assert(Number.isInteger(seed) && seed > 0 && seed < 2147483647);
@@ -23,7 +23,7 @@ for (let i = 0; i < 3; i++) {
     for (const key of units) if (key !== 'rifle' || i) assert.equal(model.buy(key), '');
 }
 const armySize = model.squad.length;
-let peak = 0, wave = 0, cleared = 0, killsAtStart = 0;
+let peak = 0, wave = 0, cleared = 0, expectedEnemies = 0;
 const bossCounts = { bulwark: 0, reaper: 0, brood: 0 };
 while (!model.finished && model.time < 30000) {
     model.advance(0.2, 270, 248, 248);
@@ -31,22 +31,27 @@ while (!model.finished && model.time < 30000) {
     if (model.wave !== wave) {
         assert.equal(model.wave, wave + 1);
         wave = model.wave;
-        if (model.forecast.boss) bossCounts[model.forecast.boss]++;
+        const { boss, count, pack, gap } = model.forecast;
+        expectedEnemies += count;
+        assert.ok((Math.ceil(count / pack) - 1) * gap < waveSeconds, 'Roster does not fit in wave ' + wave);
+        if (boss) bossCounts[boss]++;
     }
-    if (!model.preparing || cleared === wave) continue;
-    assert.equal(wave, ++cleared);
-    assert.equal(model.clearedWaves, wave);
-    assert.equal(model.kills - killsAtStart, model.waveSize, 'Roster mismatch on wave ' + wave);
-    killsAtStart = model.kills;
+    if (cleared === model.clearedWaves) continue;
+    assert.equal(model.clearedWaves, ++cleared);
     const rows = model.combat.breakdown;
     assert.equal(rows.reduce((sum, row) => sum + row.kills, 0), model.kills, 'Unassigned kill at ' + wave);
     assert(rows.every(row => Number.isFinite(row.damage) && row.damage > 0));
     assert(model.squad.every(s => Number.isFinite(s.x + s.y + s.cooldown)));
-    if (wave % 200 === 0) console.log('Cleared', wave, '| kills', model.kills, '| bosses', model.bossesDefeated);
+    if (cleared % 200 === 0) console.log('Cleared', cleared, '| kills', model.kills, '| bosses', model.bossesDefeated);
 }
 assert(model.won, 'Campaign stopped on wave ' + model.wave);
 assert.equal(cleared, finalWave);
-assert.equal(model.bossesDefeated, 99);
+assert.equal(model.remaining, 0);
+const survivingBosses = model.enemies.filter(enemy => enemy.boss);
+assert.equal(model.bossesDefeated + survivingBosses.length, 99);
+const broodsDefeated = bossCounts.brood - survivingBosses.filter(enemy => enemy.boss === 'brood').length;
+assert.equal(model.kills + model.enemies.length, expectedEnemies + broodsDefeated * broodSize);
+assert.ok(Math.abs(model.time - (openingSeconds + waveSeconds * finalWave)) < 1e-4);
 assert.deepEqual(bossCounts, { bulwark: 33, reaper: 33, brood: 33 });
 assert.equal(model.combat.breakdown.length, units.length);
 const settlement = model.settlement;

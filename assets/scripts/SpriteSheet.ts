@@ -20,7 +20,53 @@ export const unitFrames: Record<UnitKey, [number, number, number, number, number
     brute:    [632, 994, 297, 199, 37],
     flyer:    [955, 964, 268, 236, 32],
 };
-export const textures = ['army', 'command', 'frontier', 'basin', 'hangar', 'dispatches', 'abilities', 'invasion'] as const;
+export const textures = ['army', 'command', 'frontier', 'basin', 'hangar', 'dispatches', 'abilities', 'invasion', 'diamond', 'wave-events', 'sentinels', 'workshop'] as const;
+export const workshopFrames = { fabricator: [0, 0, 384, 384], chip: [384, 0, 128, 128] } as const;
+
+// sentinels.png packs two icon resolutions, battlefield props and transient skill effects.
+function tiles<K extends string>(x: number, y: number, size: number, columns: number, names: readonly K[]) {
+    const frames = {} as Record<K, [number, number, number, number]>;
+    names.forEach((name, i) => {
+        frames[name] = [x + i % columns * size, y + Math.floor(i / columns) * size, size, size];
+    });
+    return frames;
+}
+const sentries = [
+    'mine', 'net', 'slow', 'gravity', 'barrier', 'supply', 'heal', 'boost',
+    'mirror', 'copy', 'chance', 'research', 'shield', 'ultimate', 'haste', 'hub',
+] as const;
+export const sentinelFrames = {
+    ...tiles(0, 0, 112, 4, sentries.map(key => `sentry_${key}` as const)),
+    ...tiles(0, 448, 56, 8, sentries.map(key => `mini_${key}` as const)),
+    ...tiles(448, 0, 192, 3, [
+        'armedMine', 'captureNet', 'frostField', 'vortex', 'barricade',
+    ]),
+    shieldDome: [832, 234, 192, 108] as [number, number, number, number],
+    ...tiles(640, 384, 192, 2, ['projector', 'stunStars']),
+    ...tiles(0, 576, 128, 8, [
+        'iceShards', 'netBurst', 'oreBurst', 'healBurst', 'overclock', 'hologram', 'replicate', 'dice',
+        'discovery', 'commandStar', 'hourglass', 'shieldHit', 'ignition', 'debuff', 'buff', 'comet',
+    ]),
+    ...tiles(0, 832, 96, 8, [
+        'cast0', 'cast1', 'cast2', 'cast3', 'emp0', 'emp1', 'emp2', 'emp3',
+        'shatter0', 'shatter1', 'shatter2', 'shatter3',
+    ]),
+};
+
+export const waveEventFrames = {
+    event_none: [0, 0, 96, 96],
+    event_ore: [96, 0, 96, 96],
+    event_oil: [192, 0, 96, 96],
+    event_enemySpeed: [288, 0, 96, 96],
+    event_enemyHealth: [0, 96, 96, 96],
+    event_enemyDamage: [96, 96, 96, 96],
+    event_enlarged: [192, 96, 96, 96],
+    event_enemyCount: [288, 96, 96, 96],
+    event_freePopulation: [0, 192, 96, 96],
+    event_copyTroop: [96, 192, 96, 96],
+    event_freeRecruit: [192, 192, 96, 96],
+    event_freeResearch: [288, 192, 96, 96],
+} as const;
 
 // This small separate atlas loads with Outpost.scene, before the resources bundle.
 export const launchFrames = {

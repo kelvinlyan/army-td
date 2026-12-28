@@ -1,5 +1,5 @@
 {
-  "ver": "1.0.1",
+  "ver": "1.0.0",
   "importer": "audio-clip",
   "imported": true,
   "uuid": "100c9b09-8d38-449b-b860-9de5a9210256",
@@ -8,5 +8,7 @@
     ".wav"
   ],
   "subMetas": {},
-  "userData": {}
+  "userData": {
+    "downloadMode": 0
+  }
 }

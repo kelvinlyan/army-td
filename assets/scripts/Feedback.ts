@@ -6,11 +6,18 @@ const levels = {
     impact: 0.18, notice: 0.57, damage: 0.28, clear: 0.55, lost: 0.5,
 };
 type Cue = keyof typeof levels;
-export type Preferences = { sound: boolean; numbers: boolean; skipQuiet: boolean };
+const musicVolumes = { home: 0.3, battle: 0.25 };
+type MusicScene = keyof typeof musicVolumes;
+export type Preferences = { sound: boolean; music: boolean; numbers: boolean };
 
 export class Feedback {
-    readonly prefs: Preferences = { sound: true, numbers: true, skipQuiet: false };
+    readonly prefs: Preferences = { sound: true, music: true, numbers: true };
     private source?: AudioSource;
+    private musicSource?: AudioSource;
+    private musicClips = new Map<MusicScene, AudioClip>();
+    private musicScene?: MusicScene;
+    private musicSuspended = false;
+    private musicPlaying = false;
     private clips = new Map<Cue, AudioClip>();
     private last = new Map<Cue, number>();
     private seen = new WeakSet<Effect>();
@@ -21,11 +28,23 @@ export class Feedback {
             const value = data[key];
             if (typeof value === 'boolean') this.prefs[key] = value;
         }
+        this.refreshMusic();
     }
 
     load(root: Node) {
         this.source = root.addComponent(AudioSource);
         this.source.playOnAwake = false;
+        const musicSource = this.musicSource = root.addComponent(AudioSource);
+        musicSource.playOnAwake = false;
+        musicSource.loop = true;
+        for (const scene of Object.keys(musicVolumes) as MusicScene[]) {
+            resources.load('music/' + scene, AudioClip, (error, clip) => {
+                if (error || !clip || !musicSource.isValid || this.musicSource !== musicSource) return;
+                clip.addRef();
+                this.musicClips.set(scene, clip);
+                this.refreshMusic();
+            });
+        }
         // Optional one-shots load independently. A missing audio device never prevents startup.
         for (const key of Object.keys(levels) as Cue[]) {
             resources.load('sfx/' + key, AudioClip, (error, clip) => {
@@ -37,9 +56,45 @@ export class Feedback {
     }
 
     destroy() {
+        const musicSource = this.musicSource;
+        this.musicSource = undefined;
+        if (musicSource?.isValid && musicSource.clip) {
+            musicSource.stop();
+            musicSource.clip = null;
+        }
+        for (const clip of this.musicClips.values()) clip.decRef();
+        this.musicClips.clear();
+        this.musicPlaying = false;
         this.source = undefined;
         for (const clip of this.clips.values()) clip.decRef();
         this.clips.clear();
+    }
+
+    setMusicScene(scene: MusicScene) {
+        this.musicScene = scene;
+        this.refreshMusic();
+    }
+
+    suspendMusic(suspended: boolean) {
+        this.musicSuspended = suspended;
+        this.refreshMusic();
+    }
+
+    refreshMusic() {
+        const { musicSource, musicScene } = this;
+        if (!musicSource?.isValid || !musicScene) return;
+        const clip = this.musicClips.get(musicScene);
+        if (musicSource.clip !== (clip ?? null)) {
+            if (musicSource.clip) musicSource.stop();
+            musicSource.clip = clip ?? null;
+            musicSource.volume = musicVolumes[musicScene];
+            this.musicPlaying = false;
+        }
+        const play = !!clip && this.prefs.music && !this.musicSuspended;
+        if (play === this.musicPlaying) return;
+        this.musicPlaying = play;
+        if (play) musicSource.play();
+        else musicSource.pause();
     }
 
     play(key: Cue, gap = 80) {

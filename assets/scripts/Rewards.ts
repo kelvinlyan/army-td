@@ -1,10 +1,90 @@
 import { finalWave } from './Waves';
 import { buildings } from './Buildings';
 
-export const startingWallet = { gold: 500, oil: 0, blueprints: 150 };
+export const startingWallet = { gold: 500, blueprints: 150, diamonds: 900 };
 export type RewardKind = 'gold' | 'blueprints';
 export type Prize = { kind: RewardKind; amount: number };
 export type PassTrack = 'free' | 'ad';
+export const dailySupplyGold = { free: 50, ad: 150 } as const;
+const dailyProducts = [
+    { id: 'goldGift', kind: 'gold', amount: dailySupplyGold.ad, price: 0 },
+    { id: 'goldSmall', kind: 'gold', amount: 5000, price: 150 },
+    { id: 'goldLarge', kind: 'gold', amount: 10000, price: 300 },
+    { id: 'plansGift', kind: 'blueprints', amount: 10, price: 0 },
+    { id: 'plansSmall', kind: 'blueprints', amount: 30, price: 150 },
+    { id: 'plansLarge', kind: 'blueprints', amount: 60, price: 300 },
+] as const;
+type ProductId = typeof dailyProducts[number]['id'];
+export type ShopPayment = 'free' | 'ad' | 'diamonds';
+type ShopSave = { date: number; diamonds: number; resetUsed: boolean; freeGoldClaimed: boolean; sold: ProductId[] };
+
+export function localDate(now: Date) {
+    return now.getFullYear() * 10000 + (now.getMonth() + 1) * 100 + now.getDate();
+}
+
+export class DailyShop {
+    private stock: ShopSave;
+
+    constructor(now = new Date()) {
+        this.stock = { date: localDate(now), diamonds: startingWallet.diamonds, resetUsed: false, freeGoldClaimed: false, sold: [] };
+    }
+
+    get save() { return { ...this.stock, sold: [...this.stock.sold] }; }
+    get diamonds() { return this.stock.diamonds; }
+    get resetUsed() { return this.stock.resetUsed; }
+    get freeGoldAvailable() { return !this.stock.resetUsed && !this.stock.freeGoldClaimed; }
+
+    restore(value?: Partial<ShopSave>, legacySupplies: readonly PassTrack[] = []) {
+        if (!value) {
+            this.stock.freeGoldClaimed = legacySupplies.includes('free');
+            if (legacySupplies.includes('ad')) this.stock.sold = ['goldGift'];
+            return;
+        }
+        if (typeof value.diamonds === 'number' && Number.isSafeInteger(value.diamonds) && value.diamonds >= 0) {
+            this.stock.diamonds = value.diamonds;
+        }
+        if (value.date !== this.stock.date) return;
+        this.stock.resetUsed = value.resetUsed === true;
+        this.stock.freeGoldClaimed = value.freeGoldClaimed === true;
+        if (Array.isArray(value.sold)) this.stock.sold = dailyProducts.map(product => product.id).filter(id => value.sold!.includes(id));
+    }
+
+    refresh(now = new Date()) {
+        const date = localDate(now);
+        if (date === this.stock.date) return false;
+        this.stock = { date, diamonds: this.diamonds, resetUsed: false, freeGoldClaimed: false, sold: [] };
+        return true;
+    }
+
+    reset(now = new Date()) {
+        this.refresh(now);
+        if (this.stock.resetUsed) return false;
+        this.stock.resetUsed = true;
+        this.stock.sold = [];
+        return true;
+    }
+
+    get offers() {
+        return dailyProducts.map(product => {
+            const free = product.id === 'goldGift' && this.freeGoldAvailable;
+            const payment: ShopPayment = free ? 'free' : product.price ? 'diamonds' : 'ad';
+            return {
+                ...product, payment, amount: free ? dailySupplyGold.free : product.amount,
+                sold: !free && this.stock.sold.includes(product.id),
+            };
+        });
+    }
+
+    purchase(id: ProductId, payment: ShopPayment, now = new Date()): Prize | undefined {
+        this.refresh(now);
+        const offer = this.offers.find(product => product.id === id);
+        if (!offer || offer.sold || offer.payment !== payment || this.diamonds < offer.price) return;
+        this.stock.diamonds -= offer.price;
+        if (payment === 'free') this.stock.freeGoldClaimed = true;
+        else this.stock.sold.push(id);
+        return { kind: offer.kind, amount: offer.amount };
+    }
+}
 type PassReward = { wave: number; kind: RewardKind; free: number; ad: number };
 export const passTracks: readonly PassTrack[] = ['free', 'ad'];
 export const passRewards = Array.from({ length: Math.floor(finalWave / 5) }, (_, i): PassReward => {
@@ -70,7 +150,7 @@ export function claimAchievement(best: number, claimed: Set<number>, wave: numbe
 export const dailyMissions = [
     { key: 'kills', name: '清剿异虫', goal: 50, icon: 'skull', kind: 'gold', amount: 100, hint: '累计击退 50 个敌人' },
     { key: 'waves', name: '坚守基地', goal: 10, icon: 'armor', kind: 'blueprints', amount: 10, hint: '累计守住 10 波进攻' },
-    { key: 'objectives', name: '完成委托', goal: 3, icon: 'daily', kind: 'gold', amount: 180, hint: '手动领取 3 次战场任务奖励' },
+    { key: 'objectives', name: '完成委托', goal: 3, icon: 'daily', kind: 'gold', amount: 180, hint: '完成 3 次战场任务' },
 ] as const;
 export type DailyKey = typeof dailyMissions[number]['key'];
 
@@ -80,8 +160,7 @@ const categories = {
     hireTroop: 'recruit', hireMiner: 'recruit', hireDriller: 'recruit',
 } as const satisfies Record<string, Category>;
 function emptyReport(now: Date) {
-    const date = now.getFullYear() * 10000 + (now.getMonth() + 1) * 100 + now.getDate();
-    return { date, combat: 0, supply: 0, recruit: 0, ore: 0 };
+    return { date: localDate(now), combat: 0, supply: 0, recruit: 0, ore: 0 };
 }
 function emptyDaily() {
     return { kills: 0, waves: 0, claimed: [] as DailyKey[], supplies: [] as PassTrack[] };
@@ -155,6 +234,6 @@ export class DailyTasks {
         this.refresh();
         if (!this.available(track)) return;
         this.progress.supplies.push(track);
-        return { kind: 'gold', amount: track === 'free' ? 50 : 150 };
+        return { kind: 'gold', amount: dailySupplyGold[track] };
     }
 }
